@@ -394,10 +394,22 @@ patch the storage file from those, do not hand-edit the JSON.
     the noise floor is the sensor's own at gain 32, not the room. Changing its *temperature*
     invalidates the mixer: re-derive `rr`/`bb` from the white plastic speed buttons through
     `/api/frame.jpeg` (R, G and B should come out equal).
-    For casting, `http://<host>:1984/api/stream.m3u8?src=Turntable` is a plain HLS playlist a
-    Chromecast plays directly at full 1080p; casting the *dashboard* instead renders the panel
-    view at the receiver's own resolution, which is one way a 1080p stream ends up looking soft
-    on a 4K panel.
+    White labels need exposure headroom, and `gamma` is the wrong lever for them: at full light
+    and 6 ms the label's print clipped away, and gamma 130/160/200 only pushed it further into
+    white (YAVG 65 → 94/124/158, print gone), while `exposure_time_absolute` 30 (3 ms) keeps the
+    print readable at YAVG 78 and peak 143. Dimming the lamp and shortening the exposure are the
+    same lever — exposure also halves the motion blur on the spinning record, so it is the better
+    one. Casting: use Home Assistant's own path (`camera.play_stream`, or a live camera card on
+    the cast dashboard), because HA remuxes into proper HLS. Do *not* hand a Chromecast go2rtc's
+    `http://<host>:1984/api/stream.m3u8?src=Turntable` directly: its segments are video-only TS
+    with no PAT/PMT (2 969 packets, every one PID 0x100), which ffmpeg cannot even identify as a
+    stream, so a receiver may fail or paint garbage. Casting the dashboard instead renders the
+    panel view at the receiver's own resolution, which is one way a 1080p stream ends up looking
+    soft on a 4K panel — and a cast frozen on the last album is a dead session, not a dead
+    stream: check `/api/streams` for a consumer with a `CrKey` user agent and
+    `ps ax | grep ffmpeg` in the HA container, and if neither exists the TV is showing a frozen
+    page that only re-casting clears (it does not reconnect by itself, and every go2rtc restart
+    kills the producer the session was attached to).
 
 ## Ripping
 
