@@ -319,6 +319,85 @@ patch the storage file from those, do not hand-edit the JSON.
     Listening button (`POST /api/listening`, 409 when an entity owns it). Check that row
     before believing anything else on the page: `ticks: 1242` in the loop with `level: None`
     was this, not a stall.
+22. **A green turntable camera is the go2rtc h264 template, not the camera.** A new light went in
+    and the picture turned green: white plastic in frame read R98/G193/B106. The v4l2 controls
+    looked guilty (`white_balance_automatic: 0`, `white_balance_temperature: 5000`,
+    `auto_exposure: 1` manual, `exposure_time_absolute: 60`, `gain: 32`), but sweeping the
+    temperature 2800→6500 moved R and B by only ±18 % and left G at 195 — a UVC temperature
+    control is R/B gains around a *fixed* green, so it can never undo a green cast. The cast was
+    a leftover `colorchannelmixer=rr=0.55:gg=1.0:bb=0.54` in the **h264 template** of
+    `/config/go2rtc.yaml` (inside `ffmpeg:` → `h264: "… -vf
+    lenscorrection=…,colorchannelmixer=…,hflip,vflip,format=nv12,hwupload"`): 98/193 = 0.51 and
+    106/193 = 0.55 are exactly those two coefficients, so the camera was fine and the pipeline
+    was dimming R and B by 45 %. That template is where white balance is tuned for this camera,
+    and it also carries the lens correction and the hflip/vflip (the camera is mounted upside
+    down), so edit the numbers, never delete the chain. `rr=1.08:gg=1.0:bb=0.98` for the
+    current light gives white plastic 205/197/205 and the black record 112/107/116. Two useful
+    facts: `/api/frame.jpeg?src=Turntable` is served from the *transcoded* pipeline, so it shows
+    the mixer's effect (measure there, not from a raw capture — the device is busy while go2rtc
+    holds it and a second `ffmpeg -f v4l2` fails with `Resource busy`); and `POST /api/restart`
+    on port 1984 reloads the yaml without restarting the add-on. `v4l2-ctl` is not in the
+    go2rtc image — `apk add v4l2-utils` inside the running container is enough for a tuning
+    session and disappears when it restarts. The device defaults are
+    `white_balance_automatic=1` and `white_balance_temperature=4600`, so a reboot drops the
+    manual WB; auto WB lands within a few percent of 5000 K on this scene, so the mixer stays
+    right either way. Because it is the *h264* template the correction applies to anything
+    transcoded as h264, so a second camera would need its own template name (a source picks one
+    with `#video=<name>`).
+
+23. **The turntable stream was 66 Mbit/s of soft 1080p, and no camera setting explains it.** "Fuzzy
+    and low res" on a 4K TV came from three things, only one of them a camera matter at all. The
+    camera tops out at 1920x1080 (`v4l2-ctl --list-formats-ext`: MJPG 30 fps there, YUYV only
+    5–7.5 fps), so the TV always upscales and 4K is not available. The old `h264` template ran
+    `-rc_mode CQP -qp:v 23` with no cap and delivered **66 Mbit/s** at 1080p30 — more than a
+    Chromecast on Wi-Fi will take (and this cast is *wired*, so bits were never the constraint), and
+    it still looked soft because the source is a cheap webcam
+    in a dim room. And the source's `framerate=25` was silently ignored, because the camera has
+    no 25 fps mode at that size: it was really running at 30. Now the template is
+    `-g 30 -bf 0 -profile:v high -rc_mode VBR -b:v 40M -maxrate 48M -bufsize 40M`, the source says
+    `framerate=30`, and the stream measures 1080p30 at about 41 Mbit/s — bits are free on a wired
+    cast, and the pipeline does no sharpening at all (the camera does it, see below). A first
+    pass capped it at VBR 12 Mbit/s and made the
+    picture visibly *worse*: the black vinyl is most of the frame, its chroma planes starved (a
+    blue, blocky sheen over the record) and the sharpening then amplified that. Measure
+    sharpness with `blurdetect`
+    on a *static* crop — the platter and label rotate, which confounds it: tonearm crop 7.68 →
+    6.63 and label 5.53 → 4.64 with `unsharp` in, and the same again at CQP 20 / 76 Mbit/s. But
+    the metric is fooled by compression — the 12 Mbit/s stream scored *sharper* (label 4.28)
+    while looking much worse — so compare side-by-side crops (`hstack` four frames of the dark
+    vinyl) before believing it. Do not reach for `hqdn3d`: it costs +100 % CPU and measured no
+    improvement (5.15/7.41 against 5.19/7.42 without it). go2rtc sits at about 230 % of this box's 4
+    cores while streaming.
+    Two camera-side things mattered and one did not. `sharpness` (0–6, **default 2**) is the
+    webcam's own detail enhancement, and leaving it at the default is most of what "fuzzy" meant:
+    blurdetect on the tonearm crop 15.41 at 0, 7.52 at 2, 4.43 at 4, 3.77 at 6 — it is set to
+    **4**. `focus_absolute` (0–1023, manual) is a stub that changed nothing, but the lens is
+    *physically* focusable: turning it sharpened the whole picture (same settings, 4.43 → 3.64,
+    and a `/api/frame.jpeg` that grew from 120 KB to 190 KB), so check the lens ring before
+    believing any control. Sharpening inside the camera also beats sharpening after the mjpeg
+    decode — with the lens focused, `sharpness=4` alone measures 3.83/2.90 (tonearm/label) and
+    the old `unsharp=3:3:0.8` only reached 3.64/2.86 for +60 % CPU — so there is no sharpening
+    filter in the pipeline at all.
+    `gain` 24 and 32 measured identical, and dropping gain needs a longer
+    `exposure_time_absolute` (60 = 6 ms now), which blurs the spinning record — the platter is
+    about 3.5 px/mm here and 33⅓ rpm is ~0.5 m/s at the rim, so 6 ms is ~11 px of motion and
+    20 ms ~70 px. The scene is not stable: the light varies and the user's hand goes in front of
+    the lens while records are changed, so only compare two settings taken within a minute of
+    each other, and look at the frame before believing a number (one "best" measurement here was
+    a hand across the lens).
+    The v4l2 controls survive a `docker restart` of the go2rtc add-on, but nothing re-applies them
+    after a USB power cycle or a host reboot (device defaults: `sharpness=2`,
+    `white_balance_automatic=1`, 4600 K), so if the picture goes soft after a HAOS update, check
+    those first.
+    The turntable light is a KAJPLATS GU10 smart bulb (470 lm, colour and white spectrum) held at
+    6535 K against the camera's manual 5000 K WB, in a small cupboard with plenty of light — so
+    the noise floor is the sensor's own at gain 32, not the room. Changing its *temperature*
+    invalidates the mixer: re-derive `rr`/`bb` from the white plastic speed buttons through
+    `/api/frame.jpeg` (R, G and B should come out equal).
+    For casting, `http://<host>:1984/api/stream.m3u8?src=Turntable` is a plain HLS playlist a
+    Chromecast plays directly at full 1080p; casting the *dashboard* instead renders the panel
+    view at the receiver's own resolution, which is one way a 1080p stream ends up looking soft
+    on a 4K panel.
 
 ## Ripping
 
