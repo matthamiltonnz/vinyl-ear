@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.26"
+VERSION = "0.11.27"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -261,6 +261,7 @@ def rip_settings(cfg: Config) -> dict[str, Any]:
 
 
 CAST_PLAY_MEDIA = 512  # media_player.SUPPORT_PLAY_MEDIA
+CAST_PAUSE_SECONDS = 300.0
 CAST_ENTITY_REGISTRY = Path("/config/.storage/core.entity_registry")
 CAST_DEAD_STATES = ("unavailable", "unknown")
 # Everything that, while true, keeps the capture open. See apply_gate().
@@ -2652,7 +2653,6 @@ INDEX_HTML = (
   </section>
   <section>
     <h2>Casting</h2>
-    <div class="row"><span>listening because</span><span id="listenWhy">—</span></div>
     <div class="row"><span>sending</span><span id="castMode">video</span></div>
     <div class="row"><span>pipeline</span><span id="castState">off</span></div>
     <p class="buttons">
@@ -3100,7 +3100,6 @@ function renderCast(status) {
   $("castStart").disabled = !enabled;
   $("castStop").disabled = !cast.running;
   $("castMode").textContent = mode;
-  $("listenWhy").textContent = (status.reasons || []).join(", ") || "not listening";
   if (castTargets === null) loadCastTargets("");
 }
 
@@ -3373,7 +3372,7 @@ async def web_server(
         if cast is None:
             raise web.HTTPConflict(text="the cast picture is not available")
         if action == "stop":
-            await cast.stop()
+            await cast.stop(pause=True)
             return web.json_response({"cast": "stopped"})
         mode = cfg.cast_mode
         target = str(body.get("target") or "")
@@ -3391,7 +3390,7 @@ async def web_server(
             played = await play_cast(
                 cfg,
                 audio_url,
-                content_type="music",
+                content_type="audio/mpeg",
                 extra={
                     "title": track.get("display", ""),
                     "artist": track.get("artist", ""),
@@ -3403,7 +3402,7 @@ async def web_server(
         url = str(body.get("url") or "")
         if not url:
             raise web.HTTPBadRequest(text="url is required")
-        if not await cast.start():
+        if not await cast.start(force=True):
             raise web.HTTPInternalServerError(text="could not start the cast picture")
         played = await play_cast(cfg, url, target=target)
         return web.json_response(
@@ -3702,6 +3701,7 @@ class VideoCast:
         self.process: Any = None
         self.feeder: Any = None
         self.last_request = 0.0
+        self.paused_until = 0.0
 
     @property
     def running(self) -> bool:
@@ -3710,7 +3710,11 @@ class VideoCast:
     def touch(self) -> None:
         self.last_request = time.monotonic()
 
-    async def start(self) -> bool:
+    async def start(self, force: bool = False) -> bool:
+        if force:
+            self.paused_until = 0.0
+        elif time.monotonic() < self.paused_until:
+            return False
         if self.running:
             self.touch()
             return True
@@ -3804,7 +3808,11 @@ class VideoCast:
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    async def stop(self) -> None:
+    async def stop(self, pause: bool = False) -> None:
+        if pause:
+            # A cast receiver retries the playlist for ever, and the playlist starts the
+            # pipeline. Without a pause, Stop only lasted until the next poll.
+            self.paused_until = time.monotonic() + CAST_PAUSE_SECONDS
         if self.feeder is not None:
             self.feeder.cancel()
             self.feeder = None
@@ -3830,6 +3838,8 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
 
     async def playlist(request: web.Request) -> web.StreamResponse:
         if not await cast.start():
+            if cast.paused_until > time.monotonic():
+                return web.Response(status=503, text="cast stopped from the page")
             return web.Response(status=503, text="cast picture unavailable")
         cast.touch()
         target = CAST_DIR / "cast.m3u8"
@@ -3839,7 +3849,17 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             await asyncio.sleep(0.25)
             cast.touch()
         if not (target.exists() and target.stat().st_size):
-            return web.Response(status=503, text="playlist not ready")
+            # A live playlist with nothing in it yet: a player retries this happily, where a
+            # 503 during the four seconds ffmpeg takes to fill its first segment is a failure
+            # it may not come back from.
+            return web.Response(
+                text="#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n",
+                headers={
+                    "Content-Type": "application/vnd.apple.mpegurl",
+                    "Cache-Control": "no-cache",
+                    "Access-Control-Allow-Origin": "*",
+                },
+            )
         return web.FileResponse(
             target,
             headers={
@@ -3983,7 +4003,7 @@ def pick_cast_targets(
 async def play_cast(
     cfg: Config,
     url: str,
-    content_type: str = "video",
+    content_type: str = "application/x-mpegurl",
     extra: dict[str, Any] | None = None,
     target: str = "",
 ) -> bool:
