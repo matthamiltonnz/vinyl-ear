@@ -566,6 +566,15 @@ patch the storage file from those, do not hand-edit the JSON.
     500) or a self-powered hub, which is also the cheapest proof that the port, not the camera, is
     the thing that died.
 
+    On 2026-12-06 that was settled the other way: the camera was moved to a *front* port with
+    everything else unplugged, and it kept the identical signature on the new port — `usb 1-1: new
+    full-speed USB device number 23` then `Device not responding to setup address` — so the fault
+    travels with the camera (or with its cable, which travels with it), not with the port and not
+    with the power budget. Two webcams on this box have now gone this way. Also: `dmesg` here is
+    **BusyBox**, which has no `-w`, so "watch it as you plug it in" means polling `sudo dmesg | grep
+    'usb [12]-' | tail` — a `dmesg -w` in the background writes nothing but its own usage error,
+    which reads exactly like a port that saw no event at all.
+
 
 ## Ripping
 
