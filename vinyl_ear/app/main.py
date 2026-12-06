@@ -55,7 +55,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.7"
+VERSION = "0.11.8"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -428,6 +428,18 @@ def list_sources() -> list[tuple[str, int]]:
     return found
 
 
+def default_source() -> str:
+    """The PulseAudio default source - what the add-on's audio input selector sets."""
+    result = subprocess.run(
+        ["pactl", "get-default-source"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+
 def find_source(cfg: Config) -> str:
     """Return the PulseAudio source to record from."""
     sources = list_sources()
@@ -441,7 +453,11 @@ def find_source(cfg: Config) -> str:
         )
     if not names:
         raise CaptureError("no capture source found; is the line input plugged in?")
-    log.info("Using PulseAudio source %s (capture sources: %s)", names[0], ", ".join(names))
+    preferred = default_source()
+    if preferred in names:
+        log.info("Using PulseAudio default source %s (capture sources: %s)", preferred, ", ".join(names))
+        return preferred
+    log.info("Using PulseAudio source %s (no usable default; capture sources: %s)", names[0], ", ".join(names))
     return names[0]
 
 

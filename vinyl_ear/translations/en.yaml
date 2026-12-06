@@ -3,8 +3,9 @@ configuration:
     name: Capture source
     description: >-
       PulseAudio source to listen to, for example the line input of a USB interface. Leave
-      it empty to use the first non-monitor source, which is only dependable with a single
-      capture device attached.
+      it empty to use the PulseAudio default source - the device chosen under Audio above -
+      and only fall back to the first non-monitor source when that default is not a capture
+      device. With several capture devices attached, name the source here.
   active_entity:
     name: Activity switch (optional)
     description: >-

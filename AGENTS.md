@@ -203,7 +203,13 @@ patch the storage file from those, do not hand-edit the JSON.
    `pactl list short sources`; asking `parec` for `--channels=2` on a mono source gets a
    duplicated mono channel, and asking for mono on a stereo one throws half the signal
    away, so the count is discovered rather than assumed. With two capture devices plugged
-   in, `source` must be set explicitly: "the first non-monitor source" is not stable.
+   in, `source` must be set explicitly, because "the first non-monitor source" is not stable —
+   and it is *not* what the add-on's **Audio → Input** selector sets: that only changes the
+   PulseAudio default source. Since 0.11.8 `find_source()` asks `pactl get-default-source`
+   first and uses it when it is a capture source, so the Audio selector now does what it looks
+   like it does; the first-non-monitor fallback only applies when that default is a monitor or
+   missing. With three capture devices attached here (webcam, UCA202, CSCTEK) the webcam wins
+   that fallback, which is how a freshly selected line input kept being ignored.
 11. **A rip command was only served when audio arrived.** `rip_worker()` looked at
     `commands` and then sat in `await tape.get()`, so pressing Stop — MQTT switch or web UI —
     while the capture stream was silent *or gone* did nothing until the next chunk arrived.
