@@ -544,6 +544,28 @@ patch the storage file from those, do not hand-edit the JSON.
     ("Cast picture produced nothing … ffmpeg said: …"), so the reason is in the log rather than
     inferred. Do not judge any cast transport until step three of that list returns a real frame.
 
+    What a *failing* camera looks like in `dmesg`, as opposed to an absent one, matters because
+    two webcams on this box have now died the same way and it is tempting to call that a pattern
+    of dead cameras:
+
+    ```
+    usb 1-3: new full-speed USB device number 18 using xhci_hcd
+    usb 1-3: Device not responding to setup address.
+    usb 1-3: device not accepting address 18, error -71
+    ```
+
+    A dead camera leaves the bus *silent* — no `new … device` line at all. This one is talking: it
+    powered up enough to assert the D+ pull-up, so the chip is alive, and then fails
+    `GET_DESCRIPTOR` with `-71` (EPROTO) when it has to run. `new full-speed` is the second tell —
+    a 1080p UVC camera chirps for high-speed (480 Mbit/s) and must not settle at 12 Mbit/s, so the
+    pair is marginal exactly at the handshake. That is power or signal, not firmware: a sagging 5 V
+    from the port, a charge-only or damaged cable, or a camera that has been cooked by running
+    1080p30 at gain 32 under a 470 lm lamp in a closed cupboard. Cheap USB sound cards on the same
+    bus show the same 5 V sensitivity (one dropped off `lsusb` and came back as a new device
+    number). Separate the cases with a *powered* source: a USB 3.0 port (900 mA against USB 2.0's
+    500) or a self-powered hub, which is also the cheapest proof that the port, not the camera, is
+    the thing that died.
+
 
 ## Ripping
 
