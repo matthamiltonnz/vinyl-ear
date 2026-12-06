@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.11"
+VERSION = "0.11.12"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -498,24 +498,32 @@ DC_FLOOR = 24  # counts of s16le; below this the offset is not worth touching
 _dc_warned = False
 
 
-def remove_dc(data: bytes) -> bytes:
-    """Return the chunk with its mean (DC offset) taken out."""
+def remove_dc(data: bytes, channels: int = 1) -> bytes:
+    """Return the chunk with each channel's DC offset taken out."""
     global _dc_warned
     samples = array.array("h")
     samples.frombytes(data)
     if not samples:
         return data
-    bias = sum(samples) // len(samples)
-    if abs(bias) < DC_FLOOR:
+    channels = 2 if channels > 1 else 1
+    left = samples[0::channels]
+    right = samples[1::channels] if channels > 1 else left
+    bias_l = sum(left) // len(left) if left else 0
+    bias_r = sum(right) // len(right) if right else bias_l
+    if abs(bias_l) < DC_FLOOR and abs(bias_r) < DC_FLOOR:
         return data
     if not _dc_warned:
         _dc_warned = True
         log.warning(
-            "Capture carries a DC offset of %d counts; a disconnected or unpowered input "
+            "Capture carries a DC offset of %d/%d counts; a disconnected or unpowered input "
             "looks exactly like this",
-            bias,
+            bias_l,
+            bias_r,
         )
-    centred = array.array("h", (sample - bias for sample in samples))
+    centred = array.array("h", samples)
+    centred[0::channels] = array.array("h", (sample - bias_l for sample in left))
+    if channels > 1:
+        centred[1::channels] = array.array("h", (sample - bias_r for sample in right))
     return centred.tobytes()
 
 
@@ -623,7 +631,7 @@ async def capture_stream(
                     "capture stream ended: " + stderr.decode("utf-8", "replace").strip()
                 )
             chunk = data[: len(data) - (len(data) % 2)]
-            chunk = remove_dc(chunk)
+            chunk = remove_dc(chunk, channels)
             await queue.put(chunk)
             if tap is not None:
                 await tap(chunk)
