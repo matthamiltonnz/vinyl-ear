@@ -3446,15 +3446,15 @@ class VideoCast:
         # A transparent 120x120 frame stands in when nothing is named, so the image input
         # never runs dry and the overlay keeps producing frames.
         blank = CAST_DIR / "blank.png"
-        if not blank.exists():
-            subprocess.run(
-                [
-                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", "color=c=black@0.0:s=120x120",
-                    "-frames:v", "1", str(blank),
-                ],
-                capture_output=True,
-            )
+        subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=black:s=168x168",
+                "-vf", "format=rgba,geq=r=0:g=0:b=0:a=0",
+                "-frames:v", "1", str(blank),
+            ],
+            capture_output=True,
+        )
         source = self.cfg.video_source or "rtsp://172.30.32.1:8554/Turntable"
         line1 = ARTWORK_DIR / f"{self.cfg.device_name}-cast-line1.txt"
         line2 = ARTWORK_DIR / f"{self.cfg.device_name}-cast-line2.txt"
@@ -3464,7 +3464,7 @@ class VideoCast:
             "x=48:y=h-166,"
             f"drawtext=fontfile={CAST_FONT}:textfile={line2}:reload=1:expansion=none:"
             "fontsize=30:fontcolor=white:borderw=2:bordercolor=black@0.85:x=48:y=h-100[t];"
-            "[1:v]scale=168:168:force_original_aspect_ratio=decrease[a];"
+            "[1:v]format=rgba,scale=168:168:force_original_aspect_ratio=decrease[a];"
             "[t][a]overlay=48:H-348:shortest=0[o]"
         )
         command = [

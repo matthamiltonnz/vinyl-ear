@@ -490,10 +490,14 @@ patch the storage file from those, do not hand-edit the JSON.
       produces nothing.
     Also worth knowing: the last segment in a live playlist is the one still being written, so
     probing it gives a 0-byte/short file - use the *first* `.ts` entry; the composite measures
-    h264 Constrained Baseline 1920x1080 at about 5.6 Mbit/s and roughly one core, and the
-    picture is `camera → drawtext(line1) → drawtext(line2) → overlay(sleeve)` with both text
-    files read `reload=1` and the sleeve pushed in every 0.2 s, so a new cover lands without
-    restarting the encoder.
+    h264 Constrained Baseline 1920x1080 at about 5.6 Mbit/s and 96 % of one core while a TV is
+    watching, and the picture is `camera → drawtext(line1) → drawtext(line2) → overlay(sleeve)`
+    with both text files read `reload=1` and the sleeve pushed in every 0.2 s, so a new cover
+    lands without restarting the encoder. The stand-in frame must be *really* transparent:
+    `color=c=black@0.0` writes **rgb24** and painted an opaque black square where the sleeve
+    goes (`alphaextract` measured 255); `format=rgba,geq=r=0:g=0:b=0:a=0` gives alpha 0, and the
+    image input is forced through `format=rgba` so a cover and the stand-in keep one pixel
+    format.
 
 
 
