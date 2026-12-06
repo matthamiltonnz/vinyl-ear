@@ -34,7 +34,7 @@ cards:
         {%- if lines %}
         {%- if art %}
         ha-card::before {
-          content: "";
+          content: url('{{ art }}');
           position: absolute;
           top: calc(3.5% + 18px);
           left: calc(2.5% + 22px);

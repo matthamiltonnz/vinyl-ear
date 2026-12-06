@@ -141,7 +141,11 @@ patch the storage file from those, do not hand-edit the JSON.
    attribute (idle, or a record nobody had named). That path is the cached 404. The add-on
    now writes each cover to `<device_name>-<epoch>.jpg` and publishes that path, so no
    client ever sees the same artwork URL twice; the fixed `<device_name>.jpg` is only kept
-   in step for anything else that points at it. The cards no longer fall back to it at all.
+   in step for anything else that points at it. The cards no longer fall back to it at all. A cast
+   receiver does not paint a CSS `background-image` on `ha-card::before`, so if the sleeve is
+   missing on the TV while the text block still renders, check that the pill's `::before` still
+   says `content: url('{{ art }}')` and has not drifted back to `content: ""` plus a background —
+   it had, and that is exactly how the cover stopped reaching the cast.
 6. **A fixed noise gate is useless in a quiet-ish but not silent room, and a clever one
    can silence the listener.** At -45 dBFS in a -35 dBFS room every chunk counted as
    audio: the state never cleared and Shazam was called every 30 s on noise. But taking
