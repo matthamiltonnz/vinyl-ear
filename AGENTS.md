@@ -8,7 +8,7 @@ publishing, ffmpeg for decoding and for the FLAC encode; no framework, no tests 
 
 Version lives in two places and both must be bumped together:
 `vinyl_ear/config.yaml` (`version:`) and `VERSION` in `vinyl_ear/app/main.py` (that is
-what the startup banner prints). Current: **0.11.7**.
+what the startup banner prints). Current: **0.11.16**.
 
 ```
 vinyl_ear/config.yaml      add-on manifest: audio: true, homeassistant_api: true,
@@ -457,6 +457,45 @@ patch the storage file from those, do not hand-edit the JSON.
     like this" so the symptom points at the wiring instead of at Shazam. Note what this does *not*
     fix: a source with no signal is still no signal — the leads, the phono stage's power and its
     LINE/PHONO switch, and the tonearm being down are still the things to check.
+
+25. **A Cast receiver draws text and video and nothing else, so the sleeve has to be in the
+    frames.** Proved on the live box with a diagnostic card carrying four images at once (a
+    relative path, an absolute `https://` path, a third-party logo and the dynamic artwork URL):
+    **none** of them appeared, while the markdown text in the same card rendered. CSS
+    `background-image` on `ha-card::before`, `content: url(...)` and plain `<img>` all fail the
+    same way. That is why 0.11.16 composites the picture in the add-on (`VideoCast` +
+    `cast_server`, HLS on `CAST_PORT` 8100, published like the radio on 8098) and why the
+    dashboard keeps its pill only for phones and browsers. Four things bit during the build:
+    - **`overlay`'s `h` is the overlay's own height, `H` is the main input's.** `drawtext` uses
+      `h` for the frame it draws on, so `y=h-170` in drawtext and `overlay=48:h-310` read the
+      same but are not: the sleeve was placed at `120 - 310 = -190`, i.e. off-screen, and the
+      symptom was text rendering perfectly while `YAVG` of the sleeve crop stayed identical
+      with a cover and with a blank frame (55.0 vs 55.3). With `overlay=48:H-348` the same crop
+      measured 122. Measure a *crop* of a captured frame, not the whole picture, or a missing
+      overlay looks like a dark scene.
+    - **Port 8097 is Home Assistant itself.** The container refused to start with `failed to
+      bind host port 0.0.0.0:8097/tcp: address already in use` and `curl` on that port answered
+      `Server: Python/3.14 aiohttp/3.14.4` — core, not another add-on. `netstat -ltn` on the host
+      showed 8081, 8094-8097, 8099, 8123, 8554, 8555, 8686, 8883, 8884, 8927, 8989 all taken;
+      8100 is the cast picture's port. Check before picking one.
+    - **`CAST_DIR / name` is not `CAST_DIR / "cast" + name`.** A route `"/cast{name}"` consumes
+      the `cast` prefix, so the handler looked for `/dev/shm/vinyl-ear-cast/7.ts` and answered
+      404 while the segment sat beside it as `cast7.ts`. The 404 body is 14 bytes, which reads
+      like a truncated segment when you `curl -o` it.
+    - **A "wanted path" sentinel must not equal the idle value.** The feeder compared the cover
+      path against its last one, both starting `""`, so on an idle add-on it never sent a single
+      frame; ffmpeg then waits for ever on its image input, writes no playlist, and the endpoint
+      answers `503 playlist not ready`. `path = None` fixes it. `-loglevel error` with
+      `stderr=DEVNULL` hid this completely - capture stderr when a pipeline "starts" and
+      produces nothing.
+    Also worth knowing: the last segment in a live playlist is the one still being written, so
+    probing it gives a 0-byte/short file - use the *first* `.ts` entry; the composite measures
+    h264 Constrained Baseline 1920x1080 at about 5.6 Mbit/s and roughly one core, and the
+    picture is `camera → drawtext(line1) → drawtext(line2) → overlay(sleeve)` with both text
+    files read `reload=1` and the sleeve pushed in every 0.2 s, so a new cover lands without
+    restarting the encoder.
+
+
 
 
 ## Ripping

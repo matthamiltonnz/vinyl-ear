@@ -1,5 +1,5 @@
 name: Vinyl Ear
-version: "0.11.15"
+version: "0.11.16"
 slug: vinyl_ear
 description: Listens to a microphone or line input, identifies the record that is playing with Shazam, publishes it to Home Assistant over MQTT, and can record a side losslessly for ripping
 url: https://github.com/matthamiltonnz/vinyl-ear
@@ -23,8 +23,10 @@ panel_title: Vinyl Ear
 # a published port. It serves audio only; the UI stays behind ingress.
 ports:
   8098/tcp: 8098
+  8100/tcp: 8100
 ports_description:
   8098/tcp: Live audio stream (MP3 or FLAC)
+  8100/tcp: Cast picture (camera, sleeve and text as HLS)
 options:
   source: ""
   active_entity: ""
@@ -45,6 +47,9 @@ options:
   stream_enabled: false
   stream_bitrate: 128
   stream_format: mp3
+  cast_enabled: false
+  cast_entity: ""
+  video_source: ""
 schema:
   source: str?
   active_entity: str?
@@ -65,3 +70,6 @@ schema:
   stream_enabled: bool
   stream_bitrate: list(64|96|128|160|192)
   stream_format: list(mp3|flac)
+  cast_enabled: bool
+  cast_entity: str?
+  video_source: str?

@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.15"
+VERSION = "0.11.16"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -200,6 +200,10 @@ class Config:
     stream_enabled: bool = False
     stream_bitrate: int = 128
     stream_format: str = "mp3"
+    # The cast picture: camera + sleeve + text as one HLS stream a TV can play.
+    cast_enabled: bool = False
+    cast_entity: str = ""
+    video_source: str = ""
 
     def bytes_per_second(self, channels: int = 1) -> int:
         return self.sample_rate * 2 * channels  # signed 16-bit little endian
@@ -242,6 +246,9 @@ def load_config() -> Config:
         stream_enabled=bool(raw.get("stream_enabled", False)),
         stream_bitrate=int(raw.get("stream_bitrate", 128)),
         stream_format=str(raw.get("stream_format") or "mp3"),
+        cast_enabled=bool(raw.get("cast_enabled", False)),
+        cast_entity=str(raw.get("cast_entity") or "").strip(),
+        video_source=str(raw.get("video_source") or "").strip(),
     )
 
 
@@ -784,6 +791,9 @@ def write_cast_overlay(cfg: Config, track: dict | None) -> None:
         second = " · ".join(part for part in (album, str(year) if year else "") if part)
     else:
         first = second = ""
+    art = (track.get("artwork") if track else "") or ""
+    CURRENT_ART["path"] = str(ARTWORK_DIR / Path(art).name) if art else ""
+
     try:
         ARTWORK_DIR.mkdir(parents=True, exist_ok=True)
         for name, text in (("line1", first or " "), ("line2", second or " ")):
@@ -1984,7 +1994,8 @@ async def run(cfg: Config, client: mqtt.Client) -> None:
     ripper = asyncio.create_task(
         rip_worker(cfg, source, channels, tape, commands, client, status)
     )
-    server = asyncio.create_task(web_server(cfg, status, commands, active))
+    cast = VideoCast(cfg)
+    server = asyncio.create_task(web_server(cfg, status, commands, active, cast))
     radio = (
         asyncio.create_task(stream_server(cfg, encoder, status))
         if encoder is not None
@@ -1997,6 +2008,9 @@ async def run(cfg: Config, client: mqtt.Client) -> None:
     watch_task(server, "web server")
     if radio is not None:
         watch_task(radio, "stream")
+
+    cast_task = asyncio.create_task(cast_server(cfg, cast, status))
+    watch_task(cast_task, "cast picture")
 
     prebuffer = bytearray()
     clip = bytearray()
@@ -2518,6 +2532,20 @@ INDEX_HTML = (
       <button id="streamCopy" class="quiet">Copy URL</button></p>
   </section>
   <section>
+    <h2>Cast picture</h2>
+    <div class="row"><span>pipeline</span><span id="castState">off</span></div>
+    <div class="row"><span>device</span><span id="castEntity">not set</span></div>
+    <p class="buttons"><code id="castUrl">not available</code>
+      <button id="castCopy" class="small">Copy URL</button>
+    </p>
+    <p class="buttons">
+      <button id="castStart">Cast to TV</button>
+      <button id="castStop" class="small">Stop</button>
+      <span class="muted" id="castHint">the sleeve travels inside the video</span>
+    </p>
+  </section>
+
+  <section>
     <h2>Event log</h2>
     <ul class="events" id="events"><li class="muted">nothing yet</li></ul>
   </section>
@@ -2775,6 +2803,7 @@ function render(status) {
   renderRip(status);
   renderEvents(status.events);
   renderStream(status);
+  renderCast(status.cast);
   renderSettings(status.settings);
 }
 
@@ -2850,6 +2879,50 @@ async function copyText(value) {
   document.body.removeChild(area);
   return copied;
 }
+
+let castPort = 8097;
+let castUrlText = "";
+
+function renderCast(cast) {
+  if (!cast) return;
+  castPort = cast.port || castPort;
+  const enabled = !!cast.enabled;
+  $("castState").textContent = enabled ? (cast.running ? "running" : "armed") : "off";
+  $("castEntity").textContent = cast.entity || "not set";
+  castUrlText = enabled ? `http://${location.hostname}:${castPort}/cast.m3u8` : "";
+  $("castUrl").textContent = castUrlText || "not available";
+  $("castCopy").disabled = !castUrlText;
+  $("castStart").disabled = !enabled || !cast.entity;
+  $("castStop").disabled = !cast.running;
+}
+
+async function castAction(action) {
+  const body = { action };
+  if (action === "start") body.url = castUrlText;
+  try {
+    const response = await fetch("api/cast", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    $("castHint").textContent = response.ok
+      ? (action === "start" ? "casting to the TV" : "cast stopped")
+      : `could not ${action} the cast`;
+  } catch (err) {
+    $("castHint").textContent = `could not ${action} the cast`;
+  }
+}
+
+$("castStart").onclick = () => castAction("start");
+$("castStop").onclick = () => castAction("stop");
+$("castCopy").onclick = async () => {
+  if (!castUrlText) return;
+  const button = $("castCopy");
+  const copied = await copyText(castUrlText);
+  button.textContent = copied ? "Copied" : "Copy failed";
+  setTimeout(() => { button.textContent = "Copy URL"; }, 2000);
+};
+
 
 $("streamCopy").onclick = async () => {
   if (!streamUrlText) return;
@@ -2933,6 +3006,7 @@ async def web_server(
     status: dict[str, Any],
     commands: "asyncio.Queue[str]",
     gate: dict[str, Any] | None = None,
+    cast: "VideoCast | None" = None,
 ) -> None:
     """The UI behind Home Assistant ingress: what the listener hears, and the ripper."""
 
@@ -2954,6 +3028,12 @@ async def web_server(
 
     async def api_status(_request: web.Request) -> web.StreamResponse:
         payload: dict[str, Any] = dict(status)
+        payload["cast"] = {
+            "enabled": cfg.cast_enabled,
+            "entity": cfg.cast_entity,
+            "port": CAST_PORT,
+            "running": bool(cast is not None and cast.running),
+        }
         rips = await asyncio.to_thread(rip_files, cfg)
         mid_rip = recording_name()
         payload["rips"] = [item for item in rips if item["name"] != mid_rip]
@@ -3033,6 +3113,28 @@ async def web_server(
             headers={"Content-Disposition": f'{disposition}; filename="{path.name}"'},
         )
 
+    async def api_cast(request: web.Request) -> web.StreamResponse:
+        """Put the composited picture on the TV, or take it off again."""
+        body = await request.json()
+        action = str(body.get("action", ""))
+        if action not in ("start", "stop"):
+            raise web.HTTPBadRequest(text="action must be start or stop")
+        if not cfg.cast_enabled:
+            raise web.HTTPConflict(text="cast_enabled is off")
+        if cast is None:
+            raise web.HTTPConflict(text="the cast picture is not available")
+        if action == "stop":
+            await cast.stop()
+            return web.json_response({"cast": "stopped"})
+        url = str(body.get("url") or "")
+        if not url:
+            raise web.HTTPBadRequest(text="url is required")
+        if not await cast.start():
+            raise web.HTTPInternalServerError(text="could not start the cast picture")
+        playing = await play_cast(cfg, url)
+        return web.json_response({"cast": "playing" if playing else "started", "url": url})
+
+
     async def api_settings(request: web.Request) -> web.StreamResponse:
         """Change the rip options from the page; they apply at once and are saved."""
         try:
@@ -3071,6 +3173,7 @@ async def web_server(
             web.get("/", index),
             web.get("/api/status", api_status),
             web.post("/api/rip", api_rip),
+            web.post("/api/cast", api_cast),
             web.post("/api/listening", api_listening),
             web.patch("/api/settings", api_settings),
             web.get("/files/{name}", api_file),
@@ -3297,8 +3400,241 @@ class StreamEncoder:
             pass
 
 
+CAST_PORT = 8100
+CAST_IDLE_STOP_SECONDS = 90.0
+CAST_SEGMENTS = 6
+CAST_DIR = Path("/dev/shm/vinyl-ear-cast")
+CAST_FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+CAST_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+# The cover the cast picture should be drawing, set by commit().
+CURRENT_ART: dict[str, str] = {"path": ""}
+
+
+class VideoCast:
+    """The turntable picture as it goes to a TV: camera, sleeve and text in one HLS stream.
+
+    A Cast receiver renders text and video and nothing else - no <img>, no CSS background -
+    so the sleeve can only reach the TV inside the frames. ffmpeg composites it here, and a
+    feeder keeps the second input (an image2pipe) topped up with whatever cover is current,
+    which is what lets the sleeve change without restarting the encoder.
+    """
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        self.process: Any = None
+        self.feeder: Any = None
+        self.last_request = 0.0
+
+    @property
+    def running(self) -> bool:
+        return self.process is not None and self.process.returncode is None
+
+    def touch(self) -> None:
+        self.last_request = time.monotonic()
+
+    async def start(self) -> bool:
+        if self.running:
+            self.touch()
+            return True
+        CAST_DIR.mkdir(parents=True, exist_ok=True)
+        for stale in CAST_DIR.glob("cast*"):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+        # A transparent 120x120 frame stands in when nothing is named, so the image input
+        # never runs dry and the overlay keeps producing frames.
+        blank = CAST_DIR / "blank.png"
+        if not blank.exists():
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=black@0.0:s=120x120",
+                    "-frames:v", "1", str(blank),
+                ],
+                capture_output=True,
+            )
+        source = self.cfg.video_source or "rtsp://172.30.32.1:8554/Turntable"
+        line1 = ARTWORK_DIR / f"{self.cfg.device_name}-cast-line1.txt"
+        line2 = ARTWORK_DIR / f"{self.cfg.device_name}-cast-line2.txt"
+        graph = (
+            f"[0:v]drawtext=fontfile={CAST_FONT_BOLD}:textfile={line1}:reload=1:"
+            "expansion=none:fontsize=42:fontcolor=white:borderw=3:bordercolor=black@0.85:"
+            "x=48:y=h-166,"
+            f"drawtext=fontfile={CAST_FONT}:textfile={line2}:reload=1:expansion=none:"
+            "fontsize=30:fontcolor=white:borderw=2:bordercolor=black@0.85:x=48:y=h-100[t];"
+            "[1:v]scale=168:168:force_original_aspect_ratio=decrease[a];"
+            "[t][a]overlay=48:H-348:shortest=0[o]"
+        )
+        command = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-rtsp_transport", "tcp", "-i", source,
+            "-f", "image2pipe", "-framerate", "5", "-i", "-",
+            "-filter_complex", graph, "-map", "[o]",
+            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "30", "-an",
+            "-f", "hls", "-hls_time", "2", "-hls_list_size", str(CAST_SEGMENTS),
+            "-hls_flags", "delete_segments",
+            "-hls_segment_filename", str(CAST_DIR / "cast%d.ts"),
+            str(CAST_DIR / "cast.m3u8"),
+        ]
+        try:
+            self.process = await asyncio.create_subprocess_exec(
+                *command,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as err:
+            log.warning("Could not start the cast picture (%s)", err)
+            self.process = None
+            return False
+        self.feeder = asyncio.create_task(self._feed(blank))
+        self.touch()
+        log.info("Cast picture started from %s on port %d", source, CAST_PORT)
+        return True
+
+    async def _feed(self, blank: Path) -> None:
+        """Top the image input up with the current cover so the sleeve can change live."""
+        if self.process is None or self.process.stdin is None:
+            return
+        sink = self.process.stdin
+        path, data = None, b""
+        try:
+            while self.running:
+                wanted = CURRENT_ART.get("path", "")
+                if wanted != path:
+                    try:
+                        data = Path(wanted).read_bytes() if wanted else blank.read_bytes()
+                    except OSError:
+                        data = blank.read_bytes()
+                    path = wanted
+                if data:
+                    sink.write(data)
+                    await sink.drain()
+                await asyncio.sleep(0.2)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    async def stop(self) -> None:
+        if self.feeder is not None:
+            self.feeder.cancel()
+            self.feeder = None
+        if self.process is not None:
+            stream = self.process.stdin
+            if stream is not None and not stream.is_closing():
+                stream.close()
+            if self.process.returncode is None:
+                self.process.terminate()
+                try:
+                    await asyncio.wait_for(self.process.wait(), 5)
+                except asyncio.TimeoutError:
+                    self.process.kill()
+            self.process = None
+        log.info("Cast picture stopped")
+
+
+async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> None:
+    """Serve the composited picture as HLS on CAST_PORT - published, like the radio stream."""
+    if not cfg.cast_enabled:
+        return
+    app = web.Application()
+
+    async def playlist(request: web.Request) -> web.StreamResponse:
+        if not await cast.start():
+            return web.Response(status=503, text="cast picture unavailable")
+        cast.touch()
+        target = CAST_DIR / "cast.m3u8"
+        for _ in range(40):
+            if target.exists() and target.stat().st_size:
+                break
+            await asyncio.sleep(0.25)
+            cast.touch()
+        if not (target.exists() and target.stat().st_size):
+            return web.Response(status=503, text="playlist not ready")
+        return web.FileResponse(
+            target,
+            headers={
+                "Content-Type": "application/vnd.apple.mpegurl",
+                "Cache-Control": "no-cache",
+                "Access-Control-Allow-Origin": "*",
+            },
+        )
+
+    async def segment(request: web.Request) -> web.StreamResponse:
+        target = CAST_DIR / ("cast" + request.match_info["name"])
+        if not target.exists():
+            raise web.HTTPNotFound()
+        cast.touch()
+        return web.FileResponse(
+            target,
+            headers={"Content-Type": "video/mp2t", "Access-Control-Allow-Origin": "*"},
+        )
+
+    async def info(request: web.Request) -> web.StreamResponse:
+        track = status.get("track") or {}
+        return web.json_response(
+            {
+                "running": cast.running,
+                "port": CAST_PORT,
+                "url": f"http://<home-assistant>:{CAST_PORT}/cast.m3u8",
+                "track": track.get("display", ""),
+            }
+        )
+
+    app.router.add_get("/cast.m3u8", playlist)
+    app.router.add_get("/cast{name}", segment)
+    app.router.add_get("/", info)
+    app.router.add_get("/info", info)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", CAST_PORT).start()
+    log.info(
+        "Cast picture on port %d (http://<home-assistant>:%d/cast.m3u8)",
+        CAST_PORT,
+        CAST_PORT,
+    )
+    while True:
+        await asyncio.sleep(10)
+        if cast.running and time.monotonic() - cast.last_request > CAST_IDLE_STOP_SECONDS:
+            await cast.stop()
+
+
+async def play_cast(cfg: Config, url: str) -> bool:
+    """Ask Home Assistant to put the cast picture on the TV."""
+    if not cfg.cast_entity or not url:
+        return False
+    token = os.environ.get("SUPERVISOR_TOKEN", "")
+    if not token:
+        log.warning("No supervisor token; cannot cast")
+        return False
+    payload = {
+        "entity_id": cfg.cast_entity,
+        "media_content_id": url,
+        "media_content_type": "video",
+    }
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                "http://supervisor/core/api/services/media_player/play_media",
+                json=payload,
+                headers={"Authorization": "Bearer " + token},
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as response:
+                if response.status >= 300:
+                    log.warning("Cast refused: HTTP %s", response.status)
+                    return False
+    except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        log.warning("Cast failed: %s", err)
+        return False
+    log.info("Casting %s to %s", url, cfg.cast_entity)
+    return True
+
+
 async def stream_server(
     cfg: Config, encoder: StreamEncoder, status: dict[str, Any]
+
 ) -> None:
     """A radio stream for Music Assistant: live MP3 with ICY metadata.
 

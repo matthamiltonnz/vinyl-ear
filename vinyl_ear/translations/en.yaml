@@ -73,5 +73,25 @@ configuration:
   stream_format:
     name: Stream format
     description: MP3 is the most widely understood; FLAC is lossless.
+  cast_enabled:
+    name: Cast picture
+    description: >-
+      Composite the camera, the sleeve and the two text lines into one HLS video on port
+      8097, so a TV shows the cover art. A Cast receiver renders text and video and nothing
+      else - it will not draw an image from a dashboard - which is why the sleeve has to
+      travel inside the frames. The stream only runs while something is playing it.
+  cast_entity:
+    name: Cast device
+    description: >-
+      The media_player to put the cast picture on when the Cast button is pressed on the
+      add-on page, e.g. media_player.living_room_tv. The page builds the URL from the
+      address it was itself opened on.
+  video_source:
+    name: Camera source
+    description: >-
+      Where the picture comes from. Empty means go2rtc's Turntable stream on
+      rtsp://172.30.32.1:8554/Turntable, which is where the camera add-on listens from
+      inside a container.
 network:
   8098/tcp: Live audio stream (MP3 or FLAC)
+  8100/tcp: Cast picture (camera, sleeve and text as HLS)

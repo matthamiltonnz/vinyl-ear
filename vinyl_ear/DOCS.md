@@ -153,6 +153,41 @@ time the track changes, and a single space in them when nothing is known.
 Both are plain UTF-8 with no trailing newline, and they live beside the cached artwork.
 `ffmpeg`'s `drawtext` reads them with `textfile=...:reload=1`, so the text follows the record
 without restarting the stream - which is how the go2rtc `h264` template on this installation
+
+### The add-on's own cast picture
+
+A Cast receiver draws text and video and nothing else: a sleeve sent to it as an
+`<img>`, as a CSS `background-image` or through `card_mod` never appears, however the
+dashboard is written. The cover therefore has to travel inside the frames, which is
+what **Cast picture** is for: the add-on pulls the camera from go2rtc, draws the two
+text lines above the sleeve and serves the result as HLS on port **8100**:
+
+```
+http://<home-assistant>:8100/cast.m3u8
+```
+
+Nothing is encoded until something asks for the playlist, and the encoder stops again
+ninety seconds after the last request, so an idle add-on costs nothing. The sleeve is
+fed to ffmpeg as a live image input, so a new cover appears within a fraction of a
+second of Shazam naming a track - the stream is never restarted and the TV never
+re-buffers.
+
+Point a TV at it with **Cast device** set (and then the **Cast to TV** button on the
+add-on page), or from any automation:
+
+```yaml
+service: media_player.play_media
+target:
+  entity_id: media_player.lounge_tv_cast
+data:
+  media_content_id: http://home-assistant.local:8100/cast.m3u8
+  media_content_type: video
+```
+
+**Camera source** is where the picture comes from; empty means go2rtc's
+`rtsp://172.30.32.1:8554/Turntable`. Expect about one core of the add-on's CPU while a
+TV is watching.
+
 draws it into the cast picture.
 
 
