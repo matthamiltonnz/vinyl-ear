@@ -8,7 +8,7 @@ publishing, ffmpeg for decoding and for the FLAC encode; no framework, no tests 
 
 Version lives in two places and both must be bumped together:
 `vinyl_ear/config.yaml` (`version:`) and `VERSION` in `vinyl_ear/app/main.py` (that is
-what the startup banner prints). Current: **0.11.16**.
+what the startup banner prints). Current: **0.11.17**.
 
 ```
 vinyl_ear/config.yaml      add-on manifest: audio: true, homeassistant_api: true,
@@ -459,6 +459,27 @@ patch the storage file from those, do not hand-edit the JSON.
     LINE/PHONO switch, and the tonearm being down are still the things to check.
 
 25. **A Cast receiver draws text and video and nothing else, so the sleeve has to be in the
+26. **Listening is a set of reasons, not one switch, and a source list cannot be a dropdown.**
+    `apply_gate()` used to pick one authority - the `input_boolean.activity_turntable` when its
+    state was known, the web switch otherwise - so a cast, a radio listener or a rip could not
+    hold the capture open, and the page's Listen button was disabled (409 at the endpoint) the
+    moment an entity owned the gate. `gate["reasons"]` now lists *why* the capture is open: the
+    activity switch, the web switch (only when no entity answers), the listen button, a running
+    cast, a stream listener and a rip in progress. The loop refreshes `cast`, `stream` and `rip`
+    every iteration and the button's own reason expires after `silence_clear_seconds` of
+    nothing playing **unless** the boolean is on - that is the "keep listening" switch. The
+    page shows the list, which is the only way to tell a closed gate from a stalled capture.
+    Two more things came with it. A microphone always hears the room, so its floor is real; a
+    line input is silent when the record is (and a DC offset when unplugged), so learning a
+    floor from it only teaches the gate to ignore the music - `input_type: line` skips
+    calibration entirely, and `auto` calls a `.monitor` source line and everything else a
+    microphone. And PulseAudio's source list cannot be a schema dropdown (the options form is
+    static), so `describe_sources()` logs every source with its channel count at startup and
+    hands the same list to `/api/status` for the page's `input` row: with several capture
+    devices the auto-pick was never stable, and the log is where the `source` option's value
+    comes from.
+
+
     frames.** Proved on the live box with a diagnostic card carrying four images at once (a
     relative path, an absolute `https://` path, a third-party logo and the dynamic artwork URL):
     **none** of them appeared, while the markdown text in the same card rendered. CSS

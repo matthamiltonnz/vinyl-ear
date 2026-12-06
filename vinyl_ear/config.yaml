@@ -1,5 +1,5 @@
 name: Vinyl Ear
-version: "0.11.16"
+version: "0.11.17"
 slug: vinyl_ear
 description: Listens to a microphone or line input, identifies the record that is playing with Shazam, publishes it to Home Assistant over MQTT, and can record a side losslessly for ripping
 url: https://github.com/matthamiltonnz/vinyl-ear
@@ -50,6 +50,7 @@ options:
   cast_enabled: false
   cast_entity: ""
   video_source: ""
+  input_type: auto
 schema:
   source: str?
   active_entity: str?
@@ -68,8 +69,9 @@ schema:
   discovery_prefix: str
   log_level: list(debug|info|warning|error)
   stream_enabled: bool
-  stream_bitrate: list(64|96|128|160|192)
+  stream_bitrate: list(64|96|128|160|192|256|320)
   stream_format: list(mp3|flac)
   cast_enabled: bool
   cast_entity: str?
   video_source: str?
+  input_type: list(auto|microphone|line)

@@ -172,6 +172,15 @@ fed to ffmpeg as a live image input, so a new cover appears within a fraction of
 second of Shazam naming a track - the stream is never restarted and the TV never
 re-buffers.
 
+The add-on page has the controls for this. Pick a **device** from every `media_player` Home
+Assistant knows, choose what to **send**, and press **Cast**:
+
+- *picture: camera, sleeve and text* - the composite above
+- *picture with the audio* - the same picture with the record's audio muxed in (needs the
+  radio stream on, since that is where the audio comes from)
+- *audio only, with cover art and title* - the radio stream with the sleeve and the title sent
+  as media metadata, which is the one way a Cast receiver will draw a cover for an audio stream
+
 Point a TV at it with **Cast device** set (and then the **Cast to TV** button on the
 add-on page), or from any automation:
 

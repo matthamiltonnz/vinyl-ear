@@ -69,15 +69,26 @@ configuration:
       else that takes a radio URL. Off by default because it is unauthenticated live audio.
   stream_bitrate:
     name: Stream bitrate
-    description: MP3 bitrate in kbit/s. Ignored when the format is FLAC.
+    description: >-
+      MP3 bitrate in kbit/s: 128 is fine for listening, 320 for a lossless-ish copy of the
+      record over the network. Ignored when the format is FLAC.
   stream_format:
     name: Stream format
     description: MP3 is the most widely understood; FLAC is lossless.
+  input_type:
+    name: Input type
+    description: >-
+      Microphone or line. A microphone always hears the room, so the add-on learns a noise
+      floor and stops listening when the room goes quiet. A line input (a USB phono stage, a
+      Behringer UCA202 and the like) is silent when the record is, so there is no floor to
+      learn - pick "line" for one. "auto" calls a monitor source line and everything else a
+      microphone. The capture sources PulseAudio can see are listed in the add-on log at
+      startup; with more than one device, set the "source" option to one of those names.
   cast_enabled:
     name: Cast picture
     description: >-
       Composite the camera, the sleeve and the two text lines into one HLS video on port
-      8097, so a TV shows the cover art. A Cast receiver renders text and video and nothing
+      8100, so a TV shows the cover art. A Cast receiver renders text and video and nothing
       else - it will not draw an image from a dashboard - which is why the sleeve has to
       travel inside the frames. The stream only runs while something is playing it.
   cast_entity:
