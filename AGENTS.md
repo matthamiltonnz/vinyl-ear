@@ -8,7 +8,7 @@ publishing, ffmpeg for decoding and for the FLAC encode; no framework, no tests 
 
 Version lives in two places and both must be bumped together:
 `vinyl_ear/config.yaml` (`version:`) and `VERSION` in `vinyl_ear/app/main.py` (that is
-what the startup banner prints). Current: **0.11.17**.
+what the startup banner prints). Current: **0.11.31**.
 
 ```
 vinyl_ear/config.yaml      add-on manifest: audio: true, homeassistant_api: true,
@@ -521,6 +521,28 @@ patch the storage file from those, do not hand-edit the JSON.
     format.
 
 
+
+
+27. **A cast that shows nothing has three possible owners, and only one of them is the transport.**
+    The order to check is *source → composite → transport*, cheapest first, and it is easy to spend
+    an evening on the third while the first is unplugged. Concretely, on this box:
+
+    ```bash
+    ls /dev/video*                                        # nothing at all? not busy — absent
+    sudo lsusb                                            # is the camera on the bus?
+    curl -s -o /dev/null -w '%{http_code} %{size_download}\n' \
+         'http://127.0.0.1:1984/api/frame.jpeg?src=Turntable'   # 200 <bytes>, not 200 0
+    ```
+
+    A webcam whose `/dev/videoN` is missing from the *host* is not held by PulseAudio or go2rtc —
+    it has dropped off USB (hub, power blip, unplugged), and `lsusb` will simply not list it while
+    the audio interfaces beside it are still there. go2rtc answers `200` with **0 bytes** from
+    `/api/frame.jpeg` and `404 Not Found` to RTSP `DESCRIBE` for a stream it still *lists* in
+    `/api/streams`, so the stream looks configured and is not producing; ffmpeg then exits at once,
+    which in the add-on's log reads as a picture stream that started and ended in 0.1 s. Since
+    0.11.31 `/cast.ts` keeps the last lines of ffmpeg's stderr and logs them when it sent no bytes
+    ("Cast picture produced nothing … ffmpeg said: …"), so the reason is in the log rather than
+    inferred. Do not judge any cast transport until step three of that list returns a real frame.
 
 
 ## Ripping

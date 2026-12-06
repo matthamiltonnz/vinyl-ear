@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.30"
+VERSION = "0.11.31"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3960,13 +3960,27 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
                 *command,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
             )
         except OSError as err:
             log.warning("Could not start the cast stream (%s)", err)
             return web.Response(status=500, text="could not start the picture")
         assert process.stdout is not None and process.stdin is not None
+        assert process.stderr is not None
         feeder = asyncio.create_task(feed_covers(process.stdin, blank))
+        errors: list[str] = []
+
+        async def collect_errors() -> None:
+            # Silent death is what a missing camera looks like: keep the last lines so the
+            # log says *why* instead of just "stream ended".
+            while True:
+                line = await process.stderr.readline()
+                if not line:
+                    return
+                errors.append(line.decode("utf-8", "replace").strip())
+                del errors[:-3]
+
+        watcher = asyncio.create_task(collect_errors())
         response = web.StreamResponse(
             headers={
                 "Content-Type": "video/mp2t",
@@ -3977,12 +3991,14 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
         )
         await response.prepare(request)
         log.info("Cast picture streaming as MPEG-TS to %s", request.remote)
+        sent = 0
         try:
             while True:
                 chunk = await process.stdout.read(32768)
                 if not chunk:
                     break
                 await response.write(chunk)
+                sent += len(chunk)
                 cast.touch()
         except (ConnectionResetError, asyncio.CancelledError):
             pass
@@ -3991,7 +4007,17 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             if process.returncode is None:
                 process.kill()
                 await process.wait()
-            log.info("Cast picture stream ended (%s)", request.remote)
+            watcher.cancel()
+            if sent:
+                log.info(
+                    "Cast picture stream ended after %.1f MB (%s)",
+                    sent / 1048576, request.remote,
+                )
+            else:
+                log.warning(
+                    "Cast picture produced nothing (%s) — ffmpeg said: %s",
+                    request.remote, " | ".join(errors) or "nothing at all",
+                )
         return response
 
     async def info(request: web.Request) -> web.StreamResponse:
