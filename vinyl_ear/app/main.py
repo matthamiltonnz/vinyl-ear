@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.12"
+VERSION = "0.11.13"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -498,33 +498,48 @@ DC_FLOOR = 24  # counts of s16le; below this the offset is not worth touching
 _dc_warned = False
 
 
+def _shift(samples: array.array, bias: int) -> array.array:
+    """Subtract bias, keeping every sample inside the s16le range."""
+    low, high = -32768, 32767
+    out = []
+    append = out.append
+    for sample in samples:
+        value = sample - bias
+        append(low if value < low else high if value > high else value)
+    return array.array("h", out)
+
+
 def remove_dc(data: bytes, channels: int = 1) -> bytes:
     """Return the chunk with each channel's DC offset taken out."""
     global _dc_warned
-    samples = array.array("h")
-    samples.frombytes(data)
-    if not samples:
+    try:
+        samples = array.array("h")
+        samples.frombytes(data)
+        if not samples:
+            return data
+        channels = 2 if channels > 1 else 1
+        left = samples[0::channels]
+        right = samples[1::channels] if channels > 1 else left
+        bias_l = sum(left) // len(left) if left else 0
+        bias_r = sum(right) // len(right) if right else bias_l
+        if abs(bias_l) < DC_FLOOR and abs(bias_r) < DC_FLOOR:
+            return data
+        if not _dc_warned:
+            _dc_warned = True
+            log.warning(
+                "Capture carries a DC offset of %d/%d counts; a disconnected or unpowered "
+                "input looks exactly like this",
+                bias_l,
+                bias_r,
+            )
+        centred = array.array("h", samples)
+        centred[0::channels] = _shift(left, bias_l)
+        if channels > 1:
+            centred[1::channels] = _shift(right, bias_r)
+        return centred.tobytes()
+    except Exception as err:  # never let a maths edge case stop the capture
+        log.debug("Could not remove the DC offset (%s)", err)
         return data
-    channels = 2 if channels > 1 else 1
-    left = samples[0::channels]
-    right = samples[1::channels] if channels > 1 else left
-    bias_l = sum(left) // len(left) if left else 0
-    bias_r = sum(right) // len(right) if right else bias_l
-    if abs(bias_l) < DC_FLOOR and abs(bias_r) < DC_FLOOR:
-        return data
-    if not _dc_warned:
-        _dc_warned = True
-        log.warning(
-            "Capture carries a DC offset of %d/%d counts; a disconnected or unpowered input "
-            "looks exactly like this",
-            bias_l,
-            bias_r,
-        )
-    centred = array.array("h", samples)
-    centred[0::channels] = array.array("h", (sample - bias_l for sample in left))
-    if channels > 1:
-        centred[1::channels] = array.array("h", (sample - bias_r for sample in right))
-    return centred.tobytes()
 
 
 def chunk_level(data: bytes) -> float:
