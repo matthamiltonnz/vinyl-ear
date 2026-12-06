@@ -440,6 +440,21 @@ patch the storage file from those, do not hand-edit the JSON.
     would need the producer restarted per cover, which stalls the cast.
 
 
+24. **An unplugged line input is not silence, it is DC — and the gate believes it.** With the
+    Behringer UCA202 selected but nothing feeding it, `parec` returned 3 s of s16le whose left
+    channel sat at +7383 counts and the right at -5278 (range ~1400, zero crossings ≈ 1), i.e.
+    **-13 dBFS of DC**. Everything downstream behaved exactly as if a record were playing: the
+    `audio above gate` share stayed high, Shazam was asked every 30 s ("Heard audio (-14 dBFS) but
+    Shazam did not recognise it"), the state never cleared, and the rip recorded the offset, which
+    plays as silence. The other USB input (CSCTEK) meanwhile returned literal zeros. Since 0.11.11
+    `remove_dc()` subtracts the chunk mean before the level, the rip and the tap: skipped below
+    `DC_FLOOR` (24 counts), 1.1 ms per 100 ms chunk when it does run, and it logs **once** as
+    "Capture carries a DC offset of N counts; a disconnected or unpowered input looks exactly
+    like this" so the symptom points at the wiring instead of at Shazam. Note what this does *not*
+    fix: a source with no signal is still no signal — the leads, the phono stage's power and its
+    LINE/PHONO switch, and the tonearm being down are still the things to check.
+
+
 ## Ripping
 
 `RipRecorder` + `rip_worker()` write WAV as the chunks arrive (a `wave` handle, patched on

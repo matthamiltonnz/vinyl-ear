@@ -157,6 +157,11 @@ draws it into the cast picture.
   capture by itself; check that the source exists and is not muted.
 - **`audio above gate` is always `no`** — the gain is too low, or the gate is above the music.
   Set the source volume and press **Set the gain**.
+- **The level looks loud but nothing is ever identified, and rips play as silence** — the input
+  is delivering DC instead of audio, which is what an unplugged or unpowered line input looks
+  like: a phono stage that is off, a lead in an output instead of an input, nothing on the RCA
+  sockets. Since 0.11.11 that offset is taken out of every chunk, and logged once as
+  `Capture carries a DC offset of N counts`, so check the leads and the phono stage.
 - **"track not identified"** — Shazam does not know the pressing. The album and sleeve are kept;
   the title goes blank. Obscure and private pressings are simply unknown to it.
 

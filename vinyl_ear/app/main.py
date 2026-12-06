@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+
 import collections
 import dataclasses
 import json
@@ -55,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.10"
+VERSION = "0.11.11"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -487,6 +488,37 @@ def parec_command(cfg: Config, source: str, channels: int = 1) -> list[str]:
     ]
 
 
+# A line input with nothing plugged in - or a phono stage that is off - does not deliver
+# silence, it delivers a constant DC offset: this UCA202 read +7383 and -5278 counts out of
+# 32767, which the gate duly called "-13 dBFS of audio" and Shazam was asked about every 30 s.
+# Subtracting the chunk mean costs nothing on real audio (it is already centred) and turns that
+# back into the silence it is, so levels, the gate and the rip all stop pretending.
+DC_FLOOR = 24  # counts of s16le; below this the offset is not worth touching
+
+_dc_warned = False
+
+
+def remove_dc(data: bytes) -> bytes:
+    """Return the chunk with its mean (DC offset) taken out."""
+    global _dc_warned
+    samples = array.array("h")
+    samples.frombytes(data)
+    if not samples:
+        return data
+    bias = sum(samples) // len(samples)
+    if abs(bias) < DC_FLOOR:
+        return data
+    if not _dc_warned:
+        _dc_warned = True
+        log.warning(
+            "Capture carries a DC offset of %d counts; a disconnected or unpowered input "
+            "looks exactly like this",
+            bias,
+        )
+    centred = array.array("h", (sample - bias for sample in samples))
+    return centred.tobytes()
+
+
 def chunk_level(data: bytes) -> float:
     """dBFS of one s16le chunk."""
     samples = array.array("h")
@@ -591,6 +623,7 @@ async def capture_stream(
                     "capture stream ended: " + stderr.decode("utf-8", "replace").strip()
                 )
             chunk = data[: len(data) - (len(data) % 2)]
+            chunk = remove_dc(chunk)
             await queue.put(chunk)
             if tap is not None:
                 await tap(chunk)
