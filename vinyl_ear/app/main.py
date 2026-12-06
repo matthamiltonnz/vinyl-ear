@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.14"
+VERSION = "0.11.15"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -1475,6 +1475,28 @@ def trim_rip(
     return start, end
 
 
+class RipMarks:
+    """The tracks named while a side is being ripped, and how far into it they landed.
+
+    `RipRecorder` lives inside `rip_worker()` - the chunk loop cannot see it - so the marks
+    are kept here instead: the recorder switches them on, `write()` keeps the clock current,
+    `commit()` appends, and `stop_rip()` reads them to cut and name the side.
+    """
+
+    active: bool = False
+    seconds: float = 0.0
+    marks: list[tuple[float, dict]]
+
+    def __init__(self) -> None:
+        self.active = False
+        self.seconds = 0.0
+        self.marks = []
+
+
+RIP_MARKS = RipMarks()
+
+
+
 class RipRecorder:
     """Capture every chunk to disk, in the source's own channel count and rate.
 
@@ -1495,9 +1517,6 @@ class RipRecorder:
         self.format = cfg.rip_format
         # One peak dBFS per chunk, in order: the timeline `find_track_gaps()` splits on.
         self.levels: list[float] = []
-        # (seconds into the side, track) for every track named while this side recorded,
-        # so a split can cut and name pieces from what was actually heard.
-        self.tracks: list[tuple[float, dict]] = []
 
         self.chunk_seconds = 0.0
         self.wav_path: Path | None = None
@@ -1526,8 +1545,10 @@ class RipRecorder:
         self.frames = 0
         self.peak = 0
         self.levels = []
-        self.tracks = []
         self.chunk_seconds = 0.0
+        RIP_MARKS.active = True
+        RIP_MARKS.seconds = 0.0
+        RIP_MARKS.marks = []
 
     def write(self, data: bytes) -> None:
         if self._wav is None:
@@ -1539,6 +1560,7 @@ class RipRecorder:
             self.finish()
             return
         self.frames += len(data) // (2 * self.channels)
+        RIP_MARKS.seconds = self.seconds
         if len(data) >= 2:
             level = chunk_peak(data)
             if level > self.peak:
@@ -1554,6 +1576,7 @@ class RipRecorder:
         handle, source = self._wav, self.wav_path
         self._wav = None
         self.recording = False
+        RIP_MARKS.active = False
         if handle is None or source is None:
             return None
         handle.close()
@@ -1766,7 +1789,7 @@ async def rip_worker(
         marks = [
             (position, info)
             for position, info in (
-                (offset - original, info) for offset, info in recorder.tracks
+                (offset - original, info) for offset, info in RIP_MARKS.marks
             )
             if 0 <= position <= seconds - TRACK_MIN_SECONDS
         ]
@@ -2027,10 +2050,10 @@ async def run(cfg: Config, client: mqtt.Client) -> None:
         last_track = track
         status["track"] = track
         write_cast_overlay(cfg, track)
-        if recorder.recording:
+        if RIP_MARKS.active:
             # Shazam names a track seconds after it starts; the split uses these marks and
             # snaps them to a silence break when there is one near (see stop_rip).
-            recorder.tracks.append((recorder.seconds, dict(track)))
+            RIP_MARKS.marks.append((RIP_MARKS.seconds, dict(track)))
         status["last_answer"] = track.get("display") or track.get("title") or ""
         note(status, "Now playing: %s - %s (%s)" % (
             track["artist"] or "?", track["title"] or "?", track["album"] or "unknown album"))
