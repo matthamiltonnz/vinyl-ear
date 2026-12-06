@@ -55,7 +55,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.9"
+VERSION = "0.11.10"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3276,6 +3276,7 @@ def main() -> None:
         level=getattr(logging, cfg.log_level.upper(), logging.INFO),
     )
     load_rip_settings(cfg)
+    write_cast_overlay(cfg, None)
     log.info(
         "Vinyl Ear %s starting (device=%s, gate=%.0f dBFS, clip=%ss, poll=%ss)",
         VERSION,
