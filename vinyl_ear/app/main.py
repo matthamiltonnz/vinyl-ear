@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.31"
+VERSION = "0.11.32"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -519,10 +519,13 @@ def find_source(cfg: Config) -> str:
     if cfg.source:
         if cfg.source in names:
             return cfg.source
-        raise CaptureError(
-            f"configured source {cfg.source!r} is not available; capture sources are: "
-            + (", ".join(names) if names else "none")
+        log.warning(
+            "Configured source %r is not available; capture sources are: %s — falling "
+            "back to the default source. An unplugged USB device looks exactly like this; "
+            "set the source option to one of these names if the wrong one is picked.",
+            cfg.source, ", ".join(names) or "none",
         )
+        cfg.source = ""
     if not names:
         raise CaptureError("no capture source found; is the line input plugged in?")
     preferred = default_source()
