@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.21"
+VERSION = "0.11.26"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -261,6 +261,7 @@ def rip_settings(cfg: Config) -> dict[str, Any]:
 
 
 CAST_PLAY_MEDIA = 512  # media_player.SUPPORT_PLAY_MEDIA
+CAST_ENTITY_REGISTRY = Path("/config/.storage/core.entity_registry")
 CAST_DEAD_STATES = ("unavailable", "unknown")
 # Everything that, while true, keeps the capture open. See apply_gate().
 HOLD_REASONS = (
@@ -3347,14 +3348,16 @@ async def web_server(
                     states = await response.json()
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise web.HTTPBadGateway(text="could not ask Home Assistant (%s)" % err)
+        registry = await asyncio.to_thread(load_entity_registry)
         targets = [
             {
                 "entity_id": state.get("entity_id", ""),
                 "name": (state.get("attributes") or {}).get("friendly_name")
                 or state.get("entity_id", ""),
                 "state": state.get("state", ""),
+                "platform": (registry.get(str(state.get("entity_id"))) or {}).get("platform", ""),
             }
-            for state in cast_targets_in(states)
+            for state in pick_cast_targets(states, registry)
         ]
         targets.sort(key=lambda row: row["name"].lower())
         return web.json_response({"targets": targets})
@@ -3885,25 +3888,96 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             await cast.stop()
 
 
-def cast_targets_in(states: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The media_players that can actually be handed a stream.
+def load_entity_registry() -> dict[str, dict[str, Any]]:
+    """entity_id -> platform and device, from Home Assistant's own registry.
 
-    An unavailable device cannot be asked to play anything, and a player without PLAY_MEDIA
-    has no way to take a URL at all - listing those buries the handful that work under a wall
-    of `_2` entities and unavailable ones.
+    The states API does not say which integration an entity belongs to, and the add-on mounts
+    the configuration directory anyway. An unreadable registry is not fatal: the list then
+    falls back to one entry per entity.
     """
-    wanted: list[dict[str, Any]] = []
+    try:
+        raw = json.loads(CAST_ENTITY_REGISTRY.read_text())
+        rows = raw["data"]["entities"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        entity_id = row.get("entity_id")
+        if not entity_id:
+            continue
+        found[str(entity_id)] = {
+            "platform": str(row.get("platform") or ""),
+            "device_id": str(row.get("device_id") or ""),
+        }
+    return found
+
+
+def target_key(state: dict[str, Any]) -> str:
+    """A name that survives the same device being offered by several integrations.
+
+    One television can be three entities - its Android TV remote, its Cast sibling and its
+    Music Assistant mirror - and Music Assistant even numbers the mirrors ("Lounge WiiM 2").
+    Names are all they share (the device ids differ), so the key drops a trailing "Cast" and
+    any trailing number, which is what collapses those to one row.
+    """
+    name = str((state.get("attributes") or {}).get("friendly_name") or state.get("entity_id") or "")
+    name = re.sub(r"[^a-z0-9 ]+", " ", name.lower())
+    name = re.sub(r"\s+", " ", name).strip()
+    name = re.sub(r"\bcast\b", "", name).strip()
+    name = re.sub(r"\b\d+\b", "", name).strip()
+    # The first two words are the device: "lounge tv cast" and "lounge tv android tv" are the
+    # same television, and the integrations disagree about the rest of the name.
+    return " ".join(name.split()[:2])
+
+
+def pick_cast_targets(
+    states: list[dict[str, Any]], registry: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """One entry per device, preferring the device's Cast entity.
+
+    A TV offers several media_players - an Android TV has an ADB one and a Cast one, a
+    soundbar has its own and a Cast sibling - and only one of them has to work. Cast wins
+    because it is the integration that plays a URL. A device with no Cast entity is kept when
+    it can take media at all, which is what keeps an audio-only speaker (a WiiM, a DLNA
+    renderer) on the list for an audio cast. Anything unavailable is dropped: it cannot be
+    asked to play anything.
+    """
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for state in states:
         entity_id = str(state.get("entity_id") or "")
         if not entity_id.startswith("media_player."):
             continue
         if str(state.get("state") or "") in CAST_DEAD_STATES:
             continue
-        features = (state.get("attributes") or {}).get("supported_features")
-        if isinstance(features, int) and features and not features & CAST_PLAY_MEDIA:
-            continue
-        wanted.append(state)
-    return wanted
+        grouped.setdefault(target_key(state), []).append(state)
+    wanted: list[dict[str, Any]] = []
+    for rows in grouped.values():
+        def rank(row: dict[str, Any]) -> tuple[int, int, str]:
+            info = registry.get(str(row.get("entity_id"))) or {}
+            features = (row.get("attributes") or {}).get("supported_features")
+            plays = not isinstance(features, int) or features == 0 or bool(features & CAST_PLAY_MEDIA)
+            return (0 if info.get("platform") == "cast" else 1, 0 if plays else 1, str(row.get("entity_id")))
+
+        rows.sort(key=rank)
+        wanted.append(rows[0])
+
+    # A television whose Cast entity is called "Lounge TV Cast" and whose remote is called
+    # "Lounge TCL C845" does not group by name, but the entity ids do: drop the remote when a
+    # Cast entity of the same name is already kept, because only one of them can play a URL.
+    cast_stems = {
+        str(row.get("entity_id", ""))[len("media_player.") :]
+        for row in wanted
+        if (registry.get(str(row.get("entity_id"))) or {}).get("platform") == "cast"
+    }
+    return [
+        row
+        for row in wanted
+        if (registry.get(str(row.get("entity_id"))) or {}).get("platform") == "cast"
+        or not any(
+            stem.startswith(str(row.get("entity_id", ""))[len("media_player.") :])
+            for stem in cast_stems
+        )
+    ]
 
 
 async def play_cast(
