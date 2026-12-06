@@ -38,7 +38,11 @@ mic/line ──▶ noise gate ──▶ 15 s clip ──▶ Shazam (shazamio) �
 
 - **A line input beats a microphone.** A USB interface (Behringer UCA202/UCA222 and friends) is
   line level, 16-bit, 44.1/48 kHz stereo; a microphone gives a mono room recording, which the
-  add-on warns about when you start a rip.
+  add-on warns about when you start a rip. A mic input is mono whatever the jack says - a C-Media
+  dongle here returned left and right *bit-identical* (correlation 1.000) - and it carries 30-40 dB
+  of extra gain, so a line-level turntable output has to be pulled down to about 45 % capture
+  volume there and still only has ~10 dB of headroom (at 100 % it clipped 71 % of the samples).
+  Detection is happy either way; rips are not.
 - **Check the gain.** USB capture devices are often turned right down in PulseAudio — one webcam
   mic seen here sat at 12% (-55 dB), i.e. muted. In the add-on terminal:
 
