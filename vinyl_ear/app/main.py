@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.29"
+VERSION = "0.11.30"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3050,7 +3050,8 @@ let lastStatus = {};
 
 function castUrls() {
   return {
-    video: `http://${location.hostname}:${castPort}/cast.m3u8`,
+    video: `http://${location.hostname}:${castPort}/cast.ts`,
+    playlist: `http://${location.hostname}:${castPort}/cast.m3u8`,
     audio: `http://${location.hostname}:${audioPort}/stream.mp3`,
   };
 }
@@ -3412,7 +3413,8 @@ async def web_server(
             await cast.stop()
         if not await cast.start(force=True):
             raise web.HTTPInternalServerError(text="could not start the cast picture")
-        played = await play_cast(cfg, url, target=target)
+        kind = "video/mp2t" if url.endswith(".ts") else "application/x-mpegurl"
+        played = await play_cast(cfg, url, content_type=kind, target=target)
         return web.json_response(
             {"cast": "playing" if played else "started", "url": url}
         )
@@ -3695,6 +3697,74 @@ CAST_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 CURRENT_ART: dict[str, str] = {"path": ""}
 
 
+def ensure_blank() -> Path:
+    """The transparent stand-in frame, so an idle add-on still feeds the image input."""
+    CAST_DIR.mkdir(parents=True, exist_ok=True)
+    blank = CAST_DIR / "blank.png"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=168x168",
+            "-vf", "format=rgba,geq=r=0:g=0:b=0:a=0",
+            "-frames:v", "1", str(blank),
+        ],
+        capture_output=True,
+    )
+    return blank
+
+
+def cast_graph(cfg: Config) -> str:
+    """The filter chain: the two cast text lines, then the sleeve over them."""
+    line1 = ARTWORK_DIR / f"{cfg.device_name}-cast-line1.txt"
+    line2 = ARTWORK_DIR / f"{cfg.device_name}-cast-line2.txt"
+    return (
+        f"[0:v]drawtext=fontfile={CAST_FONT_BOLD}:textfile={line1}:reload=1:"
+        "expansion=none:fontsize=42:fontcolor=white:borderw=3:bordercolor=black@0.85:"
+        "x=48:y=h-166,"
+        f"drawtext=fontfile={CAST_FONT}:textfile={line2}:reload=1:expansion=none:"
+        "fontsize=30:fontcolor=white:borderw=2:bordercolor=black@0.85:x=48:y=h-100[t];"
+        "[1:v]format=rgba,scale=168:168:force_original_aspect_ratio=decrease[a];"
+        "[t][a]overlay=48:H-348:shortest=0[o]"
+    )
+
+
+def cast_inputs(cfg: Config, mode: str) -> tuple[list[str], list[str]]:
+    """ffmpeg inputs (camera, sleeve pipe, optional radio) and the map for them."""
+    source = cfg.video_source or "rtsp://172.30.32.1:8554/Turntable"
+    arguments = [
+        "-rtsp_transport", "tcp", "-i", source,
+        "-f", "image2pipe", "-framerate", "5", "-i", "-",
+    ]
+    outputs: list[str] = []
+    if mode == "both" and cfg.stream_enabled:
+        # Our own radio, ICY blocks off, so ffmpeg gets a clean MP3.
+        arguments += [
+            "-f", "mp3", "-i", "http://127.0.0.1:%d/stream.mp3?icy=0" % STREAM_PORT,
+        ]
+        outputs = ["-map", "2:a", "-c:a", "aac", "-b:a", "192k"]
+    return arguments, outputs
+
+
+async def feed_covers(sink: Any, blank: Path) -> None:
+    """Top an image2pipe input up with the current cover, or the transparent stand-in."""
+    path, data = None, b""
+    try:
+        while not sink.is_closing():
+            wanted = CURRENT_ART.get("path", "")
+            if wanted != path:
+                try:
+                    data = Path(wanted).read_bytes() if wanted else blank.read_bytes()
+                except OSError:
+                    data = blank.read_bytes()
+                path = wanted
+            if data:
+                sink.write(data)
+                await sink.drain()
+            await asyncio.sleep(0.2)
+    except (BrokenPipeError, ConnectionResetError, RuntimeError):
+        pass
+
+
 class VideoCast:
     """The turntable picture as it goes to a TV: camera, sleeve and text in one HLS stream.
 
@@ -3727,7 +3797,6 @@ class VideoCast:
         if self.running:
             self.touch()
             return True
-        CAST_DIR.mkdir(parents=True, exist_ok=True)
         for stale in CAST_DIR.glob("cast*"):
             try:
                 stale.unlink()
@@ -3745,35 +3814,14 @@ class VideoCast:
             ],
             capture_output=True,
         )
-        source = self.cfg.video_source or "rtsp://172.30.32.1:8554/Turntable"
-        line1 = ARTWORK_DIR / f"{self.cfg.device_name}-cast-line1.txt"
-        line2 = ARTWORK_DIR / f"{self.cfg.device_name}-cast-line2.txt"
-        graph = (
-            f"[0:v]drawtext=fontfile={CAST_FONT_BOLD}:textfile={line1}:reload=1:"
-            "expansion=none:fontsize=42:fontcolor=white:borderw=3:bordercolor=black@0.85:"
-            "x=48:y=h-166,"
-            f"drawtext=fontfile={CAST_FONT}:textfile={line2}:reload=1:expansion=none:"
-            "fontsize=30:fontcolor=white:borderw=2:bordercolor=black@0.85:x=48:y=h-100[t];"
-            "[1:v]format=rgba,scale=168:168:force_original_aspect_ratio=decrease[a];"
-            "[t][a]overlay=48:H-348:shortest=0[o]"
-        )
         with_audio = self.mode == "both" and self.cfg.stream_enabled
-        audio_in: list[str] = []
-        audio_out: list[str] = []
-        if with_audio:
-            # Our own radio, with the ICY blocks switched off so the bytes are a clean MP3.
-            audio_in = [
-                "-f", "mp3", "-i", "http://127.0.0.1:%d/stream.mp3?icy=0" % STREAM_PORT,
-            ]
-            audio_out = ["-map", "2:a", "-c:a", "aac", "-b:a", "192k"]
+        audio_inputs, audio_outputs = cast_inputs(self.cfg, self.mode)
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error",
-            "-rtsp_transport", "tcp", "-i", source,
-            "-f", "image2pipe", "-framerate", "5", "-i", "-",
-            *audio_in,
-            "-filter_complex", graph, "-map", "[o]", *audio_out,
+            *audio_inputs,
+            "-filter_complex", cast_graph(self.cfg), "-map", "[o]", *audio_outputs,
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "30", "-an",
+            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "30",
             "-f", "hls", "-hls_time", "2", "-hls_list_size", str(CAST_SEGMENTS),
             "-hls_flags", "delete_segments",
             "-hls_segment_filename", str(CAST_DIR / "cast%d.ts"),
@@ -3888,6 +3936,64 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             headers={"Content-Type": "video/mp2t", "Access-Control-Allow-Origin": "*"},
         )
 
+    async def live_ts(request: web.Request) -> web.StreamResponse:
+        """The picture as continuous MPEG-TS: no playlist, no segments, no LIVE flag.
+
+        A Cast receiver plays this as BUFFERED, which is what it is, so Home Assistant's
+        stream_type question stops mattering. One ffmpeg per listener, like the radio.
+        """
+        if cast.paused_until > time.monotonic():
+            return web.Response(status=503, text="cast stopped from the page")
+        cast.touch()
+        blank = await asyncio.to_thread(ensure_blank)
+        audio_inputs, audio_outputs = cast_inputs(cfg, cfg.cast_mode)
+        command = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            *audio_inputs,
+            "-filter_complex", cast_graph(cfg), "-map", "[o]", *audio_outputs,
+            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "30",
+            "-f", "mpegts", "-muxdelay", "0", "pipe:1",
+        ]
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as err:
+            log.warning("Could not start the cast stream (%s)", err)
+            return web.Response(status=500, text="could not start the picture")
+        assert process.stdout is not None and process.stdin is not None
+        feeder = asyncio.create_task(feed_covers(process.stdin, blank))
+        response = web.StreamResponse(
+            headers={
+                "Content-Type": "video/mp2t",
+                "Cache-Control": "no-cache, no-store",
+                "Access-Control-Allow-Origin": "*",
+                "Connection": "close",
+            }
+        )
+        await response.prepare(request)
+        log.info("Cast picture streaming as MPEG-TS to %s", request.remote)
+        try:
+            while True:
+                chunk = await process.stdout.read(32768)
+                if not chunk:
+                    break
+                await response.write(chunk)
+                cast.touch()
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            feeder.cancel()
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            log.info("Cast picture stream ended (%s)", request.remote)
+        return response
+
     async def info(request: web.Request) -> web.StreamResponse:
         track = status.get("track") or {}
         return web.json_response(
@@ -3900,6 +4006,7 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
         )
 
     app.router.add_get("/cast.m3u8", playlist)
+    app.router.add_get("/cast.ts", live_ts)
     app.router.add_get("/cast{name}", segment)
     app.router.add_get("/", info)
     app.router.add_get("/info", info)
