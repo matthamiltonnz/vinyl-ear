@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.27"
+VERSION = "0.11.28"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -261,6 +261,7 @@ def rip_settings(cfg: Config) -> dict[str, Any]:
 
 
 CAST_PLAY_MEDIA = 512  # media_player.SUPPORT_PLAY_MEDIA
+CAST_MODES = ("video", "both", "audio")
 CAST_PAUSE_SECONDS = 300.0
 CAST_ENTITY_REGISTRY = Path("/config/.storage/core.entity_registry")
 CAST_DEAD_STATES = ("unavailable", "unknown")
@@ -3246,6 +3247,7 @@ async def web_server(
         payload["cast"] = {
             "enabled": cfg.cast_enabled,
             "mode": cfg.cast_mode,
+            "mode_now": (cast.mode if cast is not None else cfg.cast_mode),
             "port": CAST_PORT,
             "port_audio": STREAM_PORT,
             "stream_enabled": cfg.stream_enabled,
@@ -3374,7 +3376,9 @@ async def web_server(
         if action == "stop":
             await cast.stop(pause=True)
             return web.json_response({"cast": "stopped"})
-        mode = cfg.cast_mode
+        mode = str(body.get("mode") or cast.mode or cfg.cast_mode)
+        if mode not in CAST_MODES:
+            raise web.HTTPBadRequest(text="mode must be one of " + ", ".join(CAST_MODES))
         target = str(body.get("target") or "")
         if not target:
             raise web.HTTPBadRequest(text="choose a cast target first")
@@ -3402,6 +3406,10 @@ async def web_server(
         url = str(body.get("url") or "")
         if not url:
             raise web.HTTPBadRequest(text="url is required")
+        if mode != cast.mode:
+            # The audio is muxed by ffmpeg at start, so a change of mode is a new process.
+            cast.mode = mode
+            await cast.stop()
         if not await cast.start(force=True):
             raise web.HTTPInternalServerError(text="could not start the cast picture")
         played = await play_cast(cfg, url, target=target)
@@ -3702,6 +3710,7 @@ class VideoCast:
         self.feeder: Any = None
         self.last_request = 0.0
         self.paused_until = 0.0
+        self.mode = cfg.cast_mode
 
     @property
     def running(self) -> bool:
@@ -3748,7 +3757,7 @@ class VideoCast:
             "[1:v]format=rgba,scale=168:168:force_original_aspect_ratio=decrease[a];"
             "[t][a]overlay=48:H-348:shortest=0[o]"
         )
-        with_audio = self.cfg.cast_mode == "both" and self.cfg.stream_enabled
+        with_audio = self.mode == "both" and self.cfg.stream_enabled
         audio_in: list[str] = []
         audio_out: list[str] = []
         if with_audio:
