@@ -354,9 +354,15 @@ patch the storage file from those, do not hand-edit the JSON.
     it still looked soft because the source is a cheap webcam
     in a dim room. And the source's `framerate=25` was silently ignored, because the camera has
     no 25 fps mode at that size: it was really running at 30. Now the template is
-    `-g 30 -bf 0 -profile:v high -rc_mode VBR -b:v 40M -maxrate 48M -bufsize 40M`, the source says
-    `framerate=30`, and the stream measures 1080p30 at about 41 Mbit/s — bits are free on a wired
-    cast, and the pipeline does no sharpening at all (the camera does it, see below). A first
+    `-g 30 -bf 0 -profile:v main -rc_mode VBR -b:v 14M -maxrate 18M -bufsize 14M`, the source says
+    `framerate=30`, and the stream measures 1080p30, Main/4.0, at about 14 Mbit/s — the *cast
+    receiver* sets the ceiling, not the LAN: it plays Main at 14 Mbit/s happily but showed
+    macroblocked, smeared black vinyl at 40 Mbit/s of High 4.1, and the pipeline does no
+    sharpening at all (the camera does it, see below); CPU drops from ~230 % to ~160 %. Do not
+    add `-level:v 4.0` — this driver rejects it and every producer then dies with `error=EOF`
+    ("Failed to end picture encode"), and ffmpeg labels the stream 4.0 anyway. A cast-only second
+    stream does not work either: go2rtc ignores a custom `#video=<name>` when the source is
+    already h264, so no transcode ever starts. A first
     pass capped it at VBR 12 Mbit/s and made the
     picture visibly *worse*: the black vinyl is most of the frame, its chroma planes starved (a
     blue, blocky sheen over the record) and the sharpening then amplified that. Measure
@@ -409,7 +415,12 @@ patch the storage file from those, do not hand-edit the JSON.
     stream: check `/api/streams` for a consumer with a `CrKey` user agent and
     `ps ax | grep ffmpeg` in the HA container, and if neither exists the TV is showing a frozen
     page that only re-casting clears (it does not reconnect by itself, and every go2rtc restart
-    kills the producer the session was attached to).
+    kills the producer the session was attached to). In this install the cast is a Node-RED
+    `cast.show_lovelace_view` of the `turntable` panel view, so what the TV shows is that view as
+    rendered by the receiver: the metadata pill is a `card_mod` overlay and renders fine, but the
+    camera tile has to be a card the receiver can actually play — a stock `camera` card with
+    `camera_view: live` goes through HA's own HLS, while `custom:webrtc-camera` depends on the
+    receiver doing WebRTC and leaves a frozen frame when it does not.
 
 ## Ripping
 
