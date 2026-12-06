@@ -55,7 +55,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.8"
+VERSION = "0.11.9"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -710,6 +710,31 @@ async def cache_artwork(
         except OSError:
             pass
     return f"/local/vinyl-art/{versioned.name}"
+# go2rtc's drawtext reads these two files with textfile+reload=1, which is how the cast
+# picture gets its metadata without restarting the stream. They always exist and are
+# never empty - drawtext complains about a missing or empty textfile - so idle writes a
+# single space.
+def write_cast_overlay(cfg: Config, track: dict | None) -> None:
+    """Write the two text lines the cast overlay draws."""
+    if track:
+        artist = (track.get("artist") or "").strip()
+        title = (track.get("title") or "").strip()
+        album = (track.get("album") or "").strip()
+        year = track.get("year")
+        first = " - ".join(part for part in (artist, title) if part)
+        second = " · ".join(part for part in (album, str(year) if year else "") if part)
+    else:
+        first = second = ""
+    try:
+        ARTWORK_DIR.mkdir(parents=True, exist_ok=True)
+        for name, text in (("line1", first or " "), ("line2", second or " ")):
+            path = ARTWORK_DIR / f"{cfg.device_name}-cast-{name}.txt"
+            path.write_text(text, encoding="utf-8")
+    except OSError as err:
+        log.debug("Could not write the cast overlay text (%s)", err)
+
+
+
 
 
 def parse_track(response: dict[str, Any], device_name: str) -> dict[str, Any] | None:
@@ -1827,6 +1852,7 @@ async def run(cfg: Config, client: mqtt.Client) -> None:
         track["artwork_remote"] = remote_artwork
         last_track = track
         status["track"] = track
+        write_cast_overlay(cfg, track)
         status["last_answer"] = track.get("display") or track.get("title") or ""
         note(status, "Now playing: %s - %s (%s)" % (
             track["artist"] or "?", track["title"] or "?", track["album"] or "unknown album"))
@@ -1896,6 +1922,7 @@ async def run(cfg: Config, client: mqtt.Client) -> None:
                     last_track = None
                     status["track"] = None
                     recent.clear()
+                    write_cast_overlay(cfg, None)
                     state_is_unidentified = False
                     publish(client, state_topic, json.dumps(idle_track(cfg.device_name)))
                     log.info("%s is off — cleared the now playing state", cfg.active_entity)
@@ -2051,6 +2078,7 @@ async def run(cfg: Config, client: mqtt.Client) -> None:
                     "Silent for %ss — cleared the now playing state", cfg.silence_clear_seconds
                 )
                 status["track"] = None
+                write_cast_overlay(cfg, None)
                 status["last_answer"] = None
                 note(status, "Silent for %ss — cleared the now playing state"
                      % cfg.silence_clear_seconds)

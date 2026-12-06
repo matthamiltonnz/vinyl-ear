@@ -130,6 +130,23 @@ It is a plain HTTP audio stream, so anything that takes a radio URL can play it 
 Assistant, VLC, a phone, another Home Assistant. MP3 carries the current track as ICY metadata;
 FLAC has none, so use `/now-playing` there. The port is published because Music Assistant is not
 a browser and cannot carry an ingress session; the web interface stays inside ingress.
+## A picture to cast
+
+Whatever draws the picture - go2rtc, ffmpeg on another box, a dashboard - can put the
+now-playing text on it without talking to this add-on: two small files are rewritten every
+time the track changes, and a single space in them when nothing is known.
+
+```
+/config/www/vinyl-art/<device_name>-cast-line1.txt   artist - title
+/config/www/vinyl-art/<device_name>-cast-line2.txt   album · year
+```
+
+Both are plain UTF-8 with no trailing newline, and they live beside the cached artwork.
+`ffmpeg`'s `drawtext` reads them with `textfile=...:reload=1`, so the text follows the record
+without restarting the stream - which is how the go2rtc `h264` template on this installation
+draws it into the cast picture.
+
+
 
 ## If it does not seem to work
 

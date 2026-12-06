@@ -428,6 +428,18 @@ patch the storage file from those, do not hand-edit the JSON.
     `camera_view: live` goes through HA's own HLS, while `custom:webrtc-camera` depends on the
     receiver doing WebRTC and leaves a frozen frame when it does not.
 
+    The cast picture now carries its own metadata: 0.11.9 writes
+    `<device_name>-cast-line1.txt` ("artist - title") and `-cast-line2.txt` ("album · year") into
+    `/config/www/vinyl-art/` on every change, and a single space when nothing is known. The
+    go2rtc `h264` template draws them with two `drawtext` filters (`textfile=…:reload=1:
+    expansion=none`, white glyphs on a black border, bottom left) ahead of `format=nv12,hwupload`,
+    which costs about +7 % CPU (167 % with it, 160 % without) and needs no stream restart — the
+    text follows the record because drawtext re-reads the file every frame. A space draws nothing,
+    which is why the border is a text *border* and not `box=1`: an idle box would paint a black
+    rectangle. A sleeve image cannot be overlaid the same way — ffmpeg reads the image once, so it
+    would need the producer restarted per cover, which stalls the cast.
+
+
 ## Ripping
 
 `RipRecorder` + `rip_worker()` write WAV as the chunks arrive (a `wave` handle, patched on
