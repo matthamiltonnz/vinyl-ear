@@ -45,8 +45,6 @@ RIP_SETTINGS_FILE = Path("/data/rip-settings.json")
 # The manual listening switch, for installations with no `active_entity`. Off unless
 # it has been switched on, which is what the add-on means by "not listening".
 LISTENING_FILE = Path("/data/listening.json")
-# The cast target and what to send, chosen on the page (an options form is written once).
-CAST_SETTINGS_FILE = Path("/data/cast-settings.json")
 RIP_SETTING_FIELDS = (
     "rip_dir",
     "rip_format",
@@ -58,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.18"
+VERSION = "0.11.21"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -204,8 +202,6 @@ class Config:
     stream_format: str = "mp3"
     # The cast picture: camera + sleeve + text as one HLS stream a TV can play.
     cast_enabled: bool = False
-    cast_entity: str = ""
-    cast_target: str = ""
     cast_mode: str = "video"
     video_source: str = ""
     # "microphone" learns a noise floor; "line" trusts silence to be silence.
@@ -253,7 +249,7 @@ def load_config() -> Config:
         stream_bitrate=int(raw.get("stream_bitrate", 128)),
         stream_format=str(raw.get("stream_format") or "mp3"),
         cast_enabled=bool(raw.get("cast_enabled", False)),
-        cast_entity=str(raw.get("cast_entity") or "").strip(),
+        cast_mode=str(raw.get("cast_mode") or "video").strip().lower(),
         video_source=str(raw.get("video_source") or "").strip(),
         input_type=str(raw.get("input_type") or "auto").strip().lower(),
     )
@@ -264,11 +260,10 @@ def rip_settings(cfg: Config) -> dict[str, Any]:
     return {name: getattr(cfg, name) for name in RIP_SETTING_FIELDS}
 
 
-CAST_SETTING_FIELDS = ("cast_mode", "cast_target")
-CAST_MODES = ("video", "audio", "both")
+CAST_PLAY_MEDIA = 512  # media_player.SUPPORT_PLAY_MEDIA
+CAST_DEAD_STATES = ("unavailable", "unknown")
 # Everything that, while true, keeps the capture open. See apply_gate().
 HOLD_REASONS = (
-    ("manual", "listen button"),
     ("cast", "casting"),
     ("stream", "stream listener"),
     ("rip", "ripping"),
@@ -294,34 +289,6 @@ def detect_input_type(cfg: Config, source: str, channels: int) -> str:
     return "microphone"
 
 
-def cast_settings(cfg: Config) -> dict[str, Any]:
-    """The cast choices the page remembers, as plain data."""
-    return {name: getattr(cfg, name) for name in CAST_SETTING_FIELDS}
-
-
-def load_cast_settings(cfg: Config) -> None:
-    """Overlay the saved cast choices on the options, if there are any."""
-    try:
-        saved = json.loads(CAST_SETTINGS_FILE.read_text())
-    except (OSError, ValueError):
-        return
-    if not isinstance(saved, dict):
-        return
-    mode = str(saved.get("cast_mode") or "")
-    if mode in CAST_MODES:
-        cfg.cast_mode = mode
-    target = str(saved.get("cast_target") or "")
-    if target:
-        cfg.cast_target = target
-
-
-def save_cast_settings(cfg: Config) -> None:
-    """Remember the cast choices; called from a thread, never from the loop."""
-    try:
-        CAST_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        CAST_SETTINGS_FILE.write_text(json.dumps(cast_settings(cfg), indent=2))
-    except OSError as err:
-        log.warning("Could not save the cast settings (%s)", err)
 
 
 def check_rip_settings(changes: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -1182,6 +1149,8 @@ def apply_gate(cfg: Config, gate: dict[str, Any]) -> None:
             reasons.append("activity switch")
     elif gate.get("manual"):
         reasons.append("web switch")
+    if gate.get("manual") and "web switch" not in reasons:
+        reasons.append("listen button")
     for name, label in HOLD_REASONS:
         if gate.get(name) and label not in reasons:
             reasons.append(label)
@@ -2247,11 +2216,13 @@ async def run(cfg: Config, client: mqtt.Client) -> None:
                 # The gate only spoke up once a track had been playing, which made a cold
                 # start with the gate closed look like a dead add-on.
                 status["active"] = active["active"]
-                if active.get("source") == "entity":
-                    where = "%s is" % cfg.active_entity
+                if active["active"]:
+                    where = "Listening because of %s" % (
+                        ", ".join(active.get("reasons") or []) or "an unknown reason"
+                    )
                 else:
-                    where = "Listening (web switch) is"
-                state = "on — listening" if active["active"] else "off — not listening"
+                    where = "Not listening: nothing is asking for the capture"
+                state = ""
                 log.info("%s %s", where, state)
                 note(status, "%s %s" % (where, state))
 
@@ -2681,17 +2652,11 @@ INDEX_HTML = (
   <section>
     <h2>Casting</h2>
     <div class="row"><span>listening because</span><span id="listenWhy">—</span></div>
-    <div class="row"><span>input</span><span id="inputList">—</span></div>
-    <div class="row"><span>picture</span><span id="castState">off</span></div>
+    <div class="row"><span>sending</span><span id="castMode">video</span></div>
+    <div class="row"><span>pipeline</span><span id="castState">off</span></div>
     <p class="buttons">
       <label class="muted" for="castTarget">device</label>
-      <select id="castTarget"><option value="">not set</option></select>
-      <label class="muted" for="castMode">send</label>
-      <select id="castMode">
-        <option value="video">picture: camera, sleeve and text</option>
-        <option value="both">picture with the audio</option>
-        <option value="audio">audio only, with cover art and title</option>
-      </select>
+      <select id="castTarget"><option value="">pick a device</option></select>
     </p>
     <p class="buttons"><code id="castUrl">not available</code>
       <button id="castCopy" class="small">Copy URL</button>
@@ -2757,9 +2722,8 @@ function renderMeter(status) {
   $("fill").style.width = pct(status.level) + "%";
   $("gateMark").style.left = pct(status.threshold) + "%";
   $("level").textContent = db(status.level);
-  const gateBy = status.activity_source === "entity"
-    ? (status.active_entity || "the activity entity")
-    : "web switch";
+  const reasons = status.reasons || [];
+  const gateBy = reasons.join(", ") || "nothing asking for the capture";
   listeningOn = status.active === true;
   $("activity").textContent = status.active === null || status.active === undefined
     ? "—"
@@ -3111,7 +3075,7 @@ async function loadCastTargets(wanted) {
           : row.name;
       select.appendChild(option);
     }
-    const pick = wanted || (data.settings && data.settings.cast_target) || "";
+    const pick = wanted || "";
     if (pick) select.value = pick;
   } catch (err) {
     castTargets = [];
@@ -3134,24 +3098,15 @@ function renderCast(status) {
   $("castCopy").disabled = !castUrlText;
   $("castStart").disabled = !enabled;
   $("castStop").disabled = !cast.running;
-  if (document.activeElement !== $("castMode")) $("castMode").value = mode;
+  $("castMode").textContent = mode;
   $("listenWhy").textContent = (status.reasons || []).join(", ") || "not listening";
-  const rows = status.inputs || [];
-  $("inputList").textContent = rows.length
-    ? rows.map((row) => row.name + (row.active ? " (active)" : "")).join(", ")
-    : "—";
-  if (castTargets === null) {
-    loadCastTargets(cast.target || "");
-  } else if (cast.target && $("castTarget").value !== cast.target) {
-    $("castTarget").value = cast.target;
-  }
+  if (castTargets === null) loadCastTargets("");
 }
 
 async function castAction(action) {
   const body = { action };
   if (action === "start") {
     const urls = castUrls();
-    body.mode = $("castMode").value;
     body.target = $("castTarget").value;
     body.url = urls.video;
     body.audio_url = urls.audio;
@@ -3290,8 +3245,6 @@ async def web_server(
         payload: dict[str, Any] = dict(status)
         payload["cast"] = {
             "enabled": cfg.cast_enabled,
-            "entity": cfg.cast_entity,
-            "target": cfg.cast_target or cfg.cast_entity,
             "mode": cfg.cast_mode,
             "port": CAST_PORT,
             "port_audio": STREAM_PORT,
@@ -3401,11 +3354,10 @@ async def web_server(
                 or state.get("entity_id", ""),
                 "state": state.get("state", ""),
             }
-            for state in states
-            if str(state.get("entity_id", "")).startswith("media_player.")
+            for state in cast_targets_in(states)
         ]
         targets.sort(key=lambda row: row["name"].lower())
-        return web.json_response({"targets": targets, "settings": cast_settings(cfg)})
+        return web.json_response({"targets": targets})
 
     async def api_cast(request: web.Request) -> web.StreamResponse:
         """Start or stop a cast: the picture, the audio, or the picture with the audio."""
@@ -3419,18 +3371,13 @@ async def web_server(
             raise web.HTTPConflict(text="the cast picture is not available")
         if action == "stop":
             await cast.stop()
-            return web.json_response({"cast": "stopped", "settings": cast_settings(cfg)})
-        mode = str(body.get("mode") or cfg.cast_mode)
-        if mode not in CAST_MODES:
-            raise web.HTTPBadRequest(text="mode must be one of " + ", ".join(CAST_MODES))
-        target = str(body.get("target") or cfg.cast_target or cfg.cast_entity)
+            return web.json_response({"cast": "stopped"})
+        mode = cfg.cast_mode
+        target = str(body.get("target") or "")
         if not target:
             raise web.HTTPBadRequest(text="choose a cast target first")
         if mode in ("audio", "both") and not cfg.stream_enabled:
             raise web.HTTPConflict(text="the radio stream must be on for an audio cast")
-        cfg.cast_mode = mode
-        cfg.cast_target = target
-        await asyncio.to_thread(save_cast_settings, cfg)
         if mode == "audio":
             # The audio cast is the radio itself. A Cast receiver draws the sleeve from the
             # metadata sent with the media, which is the only cover art it will show.
@@ -3449,9 +3396,7 @@ async def web_server(
                 },
                 target=target,
             )
-            return web.json_response(
-                {"cast": "playing" if played else "refused", "settings": cast_settings(cfg)}
-            )
+            return web.json_response({"cast": "playing" if played else "refused"})
         url = str(body.get("url") or "")
         if not url:
             raise web.HTTPBadRequest(text="url is required")
@@ -3459,11 +3404,7 @@ async def web_server(
             raise web.HTTPInternalServerError(text="could not start the cast picture")
         played = await play_cast(cfg, url, target=target)
         return web.json_response(
-            {
-                "cast": "playing" if played else "started",
-                "url": url,
-                "settings": cast_settings(cfg),
-            }
+            {"cast": "playing" if played else "started", "url": url}
         )
 
 
@@ -3944,6 +3885,27 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             await cast.stop()
 
 
+def cast_targets_in(states: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The media_players that can actually be handed a stream.
+
+    An unavailable device cannot be asked to play anything, and a player without PLAY_MEDIA
+    has no way to take a URL at all - listing those buries the handful that work under a wall
+    of `_2` entities and unavailable ones.
+    """
+    wanted: list[dict[str, Any]] = []
+    for state in states:
+        entity_id = str(state.get("entity_id") or "")
+        if not entity_id.startswith("media_player."):
+            continue
+        if str(state.get("state") or "") in CAST_DEAD_STATES:
+            continue
+        features = (state.get("attributes") or {}).get("supported_features")
+        if isinstance(features, int) and features and not features & CAST_PLAY_MEDIA:
+            continue
+        wanted.append(state)
+    return wanted
+
+
 async def play_cast(
     cfg: Config,
     url: str,
@@ -3952,7 +3914,7 @@ async def play_cast(
     target: str = "",
 ) -> bool:
     """Ask Home Assistant to put the cast on a device: the picture, or the audio."""
-    entity = target or cfg.cast_target or cfg.cast_entity
+    entity = target
     if not entity or not url:
         return False
     token = os.environ.get("SUPERVISOR_TOKEN", "")
@@ -4161,7 +4123,6 @@ def handle_signal(signum: int, _frame: Any) -> None:
 
 def main() -> None:
     cfg = load_config()
-    load_cast_settings(cfg)
     logging.basicConfig(
         format="%(asctime)s %(levelname)-8s %(message)s",
         level=getattr(logging, cfg.log_level.upper(), logging.INFO),

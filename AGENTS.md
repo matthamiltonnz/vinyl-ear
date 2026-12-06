@@ -475,9 +475,9 @@ patch the storage file from those, do not hand-edit the JSON.
     calibration entirely, and `auto` calls a `.monitor` source line and everything else a
     microphone. And PulseAudio's source list cannot be a schema dropdown (the options form is
     static), so `describe_sources()` logs every source with its channel count at startup and
-    hands the same list to `/api/status` for the page's `input` row: with several capture
-    devices the auto-pick was never stable, and the log is where the `source` option's value
-    comes from.
+    the `source` option's description points at that line: with several capture devices the
+    auto-pick was never stable, and the log is where the value comes from. It is deliberately
+    not shown in the web UI - the input is configuration, not something to change mid-record.
 
 
     frames.** Proved on the live box with a diagnostic card carrying four images at once (a

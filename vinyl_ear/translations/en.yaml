@@ -5,7 +5,10 @@ configuration:
       PulseAudio source to listen to, for example the line input of a USB interface. Leave
       it empty to use the PulseAudio default source - the device chosen under Audio above -
       and only fall back to the first non-monitor source when that default is not a capture
-      device. With several capture devices attached, name the source here.
+      device. With several capture devices attached, name the source here. The add-on log
+      lists every source it can see, with its channel count, on every start - look for the
+      line beginning "Capture sources:", copy a name from it, and leave this empty only when
+      one device is enough.
   active_entity:
     name: Activity switch (optional)
     description: >-
@@ -91,12 +94,15 @@ configuration:
       8100, so a TV shows the cover art. A Cast receiver renders text and video and nothing
       else - it will not draw an image from a dashboard - which is why the sleeve has to
       travel inside the frames. The stream only runs while something is playing it.
-  cast_entity:
-    name: Cast device
+  cast_mode:
+    name: What to cast
     description: >-
-      The media_player to put the cast picture on when the Cast button is pressed on the
-      add-on page, e.g. media_player.living_room_tv. The page builds the URL from the
-      address it was itself opened on.
+      "video" sends the camera with the sleeve and the text drawn on it. "both" adds the
+      record's audio to that picture, and needs the radio stream on, because that is where
+      the audio comes from. "audio" sends the radio stream alone, with the sleeve and the
+      title as media metadata - the only cover art a Cast receiver will draw for an audio
+      stream. Whichever is chosen, the address to cast is on the add-on page; the target
+      device is chosen there too, so an automation can pass its own.
   video_source:
     name: Camera source
     description: >-

@@ -172,8 +172,11 @@ fed to ffmpeg as a live image input, so a new cover appears within a fraction of
 second of Shazam naming a track - the stream is never restarted and the TV never
 re-buffers.
 
-The add-on page has the controls for this. Pick a **device** from every `media_player` Home
-Assistant knows, choose what to **send**, and press **Cast**:
+**What to send** is the *Cast picture* option (`video`, `both` or `audio`). The add-on page
+lists the devices that can actually take a stream - anything unavailable, or without
+`PLAY_MEDIA`, is left out - and pressing **Cast** sends to the one you pick, so a manual
+attempt does not need anything configured. An automation does not need this page at all: it
+names its own target.
 
 - *picture: camera, sleeve and text* - the composite above
 - *picture with the audio* - the same picture with the record's audio muxed in (needs the
