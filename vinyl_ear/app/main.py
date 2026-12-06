@@ -58,7 +58,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.17"
+VERSION = "0.11.18"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -2014,7 +2014,10 @@ async def run(cfg: Config, client: mqtt.Client) -> None:
     commands: asyncio.Queue[str] = asyncio.Queue()
     active: dict[str, Any] = {
         "entity": None,
-        "manual": load_listening_state(),
+        # The button's own reason is a session, not a setting: when an entity is configured
+        # for it, nothing is remembered across a restart, so an old press cannot look like
+        # "why is it listening?" days later.
+        "manual": load_listening_state() if not cfg.active_entity else False,
         "active": False,
         "source": "manual",
     }
@@ -2621,6 +2624,7 @@ INDEX_HTML = (
     <div class="row"><span>last answer</span><span id="answer">—</span></div>
     <p class="buttons">
       <button id="listenButton" class="quiet">Start listening</button>
+      <span class="muted" id="listenHint">a press listens until the room has been quiet for a while</span>
     </p>
   </section>
   <section>
@@ -2958,6 +2962,7 @@ function render(status) {
   renderEvents(status.events);
   renderStream(status);
   renderCast(status);
+  renderListen(status);
   renderSettings(status.settings);
 }
 
@@ -3033,6 +3038,43 @@ async function copyText(value) {
   document.body.removeChild(area);
   return copied;
 }
+
+function renderListen(status) {
+  const button = $("listenButton");
+  const mine = !!status.listen_button;
+  button.disabled = false;
+  button.textContent = mine ? "Stop listening" : "Start listening";
+  const others = (status.reasons || []).filter((row) => row !== "listen button");
+  const entity = status.active_entity || "";
+  $("listenHint").textContent = mine
+    ? "press to stop; it also stops by itself once the room has been quiet for a while"
+    : others.length
+      ? `capture is open anyway because of: ${others.join(", ")}`
+      : entity
+        ? `${entity} turns listening on and off; a press starts a session without it`
+        : "a press listens until the room has been quiet for a while";
+}
+
+$("listenButton").onclick = async () => {
+  const wanted = !lastStatus.listen_button;
+  const button = $("listenButton");
+  button.disabled = true;
+  try {
+    const response = await fetch("api/listening", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ listening: wanted }),
+    });
+    const data = await response.json().catch(() => ({}));
+    $("listenHint").textContent = response.ok
+      ? (wanted ? "listening started" : "listening stopped")
+      : (data.error || "could not change listening");
+  } catch (err) {
+    $("listenHint").textContent = "could not change listening";
+  }
+  button.disabled = false;
+  refresh();
+};
 
 let castPort = 8100;
 let audioPort = 8098;
@@ -3257,6 +3299,7 @@ async def web_server(
             "running": bool(cast is not None and cast.running),
         }
         payload["reasons"] = list((gate or {}).get("reasons") or [])
+        payload["listen_button"] = bool((gate or {}).get("manual"))
         payload["input_type"] = cfg.input_type
         rips = await asyncio.to_thread(rip_files, cfg)
         mid_rip = recording_name()
@@ -3280,11 +3323,7 @@ async def web_server(
         return web.json_response(payload)
 
     async def api_listening(request: web.Request) -> web.StreamResponse:
-        """The manual listening switch, for installations with no activity entity."""
-        if cfg.active_entity:
-            return web.json_response(
-                {"error": "%s decides this" % cfg.active_entity}, status=409
-            )
+        """The Listen button: a session that starts now and ends when the room goes quiet."""
         try:
             body = await request.json()
         except (ValueError, aiohttp.ContentTypeError):
@@ -3300,7 +3339,10 @@ async def web_server(
             return web.json_response({"error": "no gate to change"}, status=500)
         gate["manual"] = wanted
         apply_gate(cfg, gate)
-        await asyncio.to_thread(save_listening_state, wanted)
+        # Only remember it when the button *is* the switch; with an entity configured this
+        # reason is a session and must not come back after a restart.
+        if not cfg.active_entity:
+            await asyncio.to_thread(save_listening_state, wanted)
         log.info(
             "Listening switched %s from the web UI", "on" if wanted else "off"
         )

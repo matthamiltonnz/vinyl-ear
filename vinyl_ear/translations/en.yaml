@@ -100,9 +100,12 @@ configuration:
   video_source:
     name: Camera source
     description: >-
-      Where the picture comes from. Empty means go2rtc's Turntable stream on
-      rtsp://172.30.32.1:8554/Turntable, which is where the camera add-on listens from
-      inside a container.
+      Where the picture comes from: any video URL ffmpeg can open, so an IP camera's RTSP
+      or HTTP stream or a stream published by another add-on both work. An RTSP URL usually
+      looks like rtsp://user:password@host:554/stream1 and is in the camera's own settings;
+      go2rtc lists its stream addresses on its web page, and a Home Assistant camera entity
+      carries one in its attributes. Left empty it uses the go2rtc stream named "Turntable",
+      which is the default this add-on was built against.
 network:
   8098/tcp: Live audio stream (MP3 or FLAC)
   8100/tcp: Cast picture (camera, sleeve and text as HLS)
