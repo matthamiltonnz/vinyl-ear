@@ -517,6 +517,18 @@ Four things sit on top of that, and each has one owner so there is no second opi
   empty and `find_source()` decided at startup). `change_db` is what the source really moved
   (after clamping), and an auto start scales the pre-roll by `10 ** (change_db / 20)` so the
   side does not jump in level four seconds in.
+- **Splitting prefers the metadata.** `commit()` appends `(recorder.seconds, track)` to
+  `RipRecorder.tracks` for every track named while the side recorded, and `stop_rip()` cuts at
+  those marks with `split_rip_tracks()`, naming and tagging each piece with a `-c copy` (FLAC and
+  WAV both take tags that way, so nothing is re-encoded). A mark is a few seconds late — Shazam
+  needs a clip before it answers — so it is moved onto a silence break within `TRACK_SNAP_SECONDS`
+  (20 s) when `find_track_gaps()` found one there; a gapless side keeps the raw marks, which is
+  the whole point, because gaps cannot find the boundary of a side that never stops. Pieces land
+  in `<rip_dir>/<Artist> - <Album>/NN Artist - Title.<suffix>`, the last piece may be shorter
+  than `TRACK_MIN_SECONDS` (it is the end of a real track, not run-out), and the whole-side file
+  is kept. The gap split below is the fallback for a side that was never identified or that had
+  fewer than two tracks named.
+
 - **Splitting** uses the levels the recorder already computes (`RipRecorder.levels`, one peak
   dBFS per chunk, with `chunk_seconds` for the timeline): `find_track_gaps()` puts a cut in the
   middle of every stretch that is `TRACK_GAP_DEPTH_DB` below the side's 90th percentile and

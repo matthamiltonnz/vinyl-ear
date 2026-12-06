@@ -113,8 +113,13 @@ Home Assistant's ingress:
    window — but only after it has heard music, so brushing the record never ends a side.
 4. With **trim silence** on, the run-in and run-out are cut from the finished file, keeping half
    a second of music either side.
-5. With **split tracks** on, the side is cut at its gaps and the pieces are numbered
-   `<name>-01.flac`, `<name>-02.flac`, …. The whole-side file is kept.
+5. With **split tracks** on, the side is cut into pieces. The pieces are named from what Shazam
+   heard while the side recorded — `01 Artist - Title.flac` inside an `Artist - Album` folder,
+   tagged with artist, title, album, year and track number — and each mark is moved onto a
+   silence break within 20 s of it when the side has one, which is also what makes a gapless
+   side split in the right place. A side that was never identified (or that had fewer than two
+   tracks named) falls back to cutting at its level gaps, numbered `<name>-01.flac`,
+   `<name>-02.flac`, …. The whole-side file is kept either way.
 
 Recordings land in `/share/vinyl-rips` by default, which is the `share` folder on the Home
 Assistant host. **Set the gain** aims the capture so the loudest sample sits near -6 dBFS; it

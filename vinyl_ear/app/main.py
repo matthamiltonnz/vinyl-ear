@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.13"
+VERSION = "0.11.14"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -124,6 +124,9 @@ TRACK_GAP_DEPTH_DB = 18.0
 TRACK_GAP_SECONDS = 1.5
 TRACK_MIN_SECONDS = 10.0
 TRACK_MAX_COUNT = 24
+# Shazam names a track seconds after it starts, so a metadata mark is late; move it to a
+# silence break within this many seconds when the side has one there.
+TRACK_SNAP_SECONDS = 20.0
 # How much of the lead-in to keep when trimming a hand-started side: enough that the needle
 # drop and the first groove are still there, without minutes of run-in before the music.
 TRIM_LEAD_SECONDS = 0.5
@@ -1316,6 +1319,90 @@ def split_rip(path: Path, cuts: list[float], duration: float) -> list[Path]:
     return created
 
 
+def split_rip_tracks(
+    path: Path, marks: list[tuple[float, dict]], duration: float
+) -> list[Path]:
+    """Cut a side at the marks Shazam gave while it recorded, naming and tagging each piece.
+
+    `marks` is [(seconds into the side, track)] with the first entry being where the side's
+    first named track began - often a few seconds in, because Shazam needs a clip before it
+    can answer. Everything before the second mark belongs to the first track, so nothing is
+    lost, and the last piece runs to the end of the file.
+
+    Tags are written with a stream copy, which FLAC and WAV both accept, so a side is never
+    re-encoded to gain a name.
+    """
+    if len(marks) < 2:
+        return []
+    marks = sorted(marks, key=lambda item: item[0])[:TRACK_MAX_COUNT]
+    bounds = [0.0] + [max(0.0, item[0]) for item in marks[1:]] + [duration]
+    created: list[Path] = []
+    for index, (_, meta) in enumerate(marks):
+        start, end = bounds[index], bounds[index + 1]
+        # A short last piece is the end of a real track, not run-out, so keep it; an
+        # in-between piece that short is more likely a bad mark.
+        limit = TRACK_MIN_SECONDS if index < len(marks) - 1 else 2.0
+        if end - start < limit:
+            continue
+        artist = (meta.get("artist") or "").strip()
+        title = (meta.get("title") or "").strip()
+        album = (meta.get("album") or "").strip()
+        year = meta.get("year")
+        number = index + 1
+        stem = f"{number:02d} {artist} - {title}".strip(" -") if title else f"{number:02d} Track"
+        folder = path.parent
+        if artist and album:
+            folder = path.parent / f"{artist} - {album}"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            folder = path.parent
+        target = folder / f"{stem}{path.suffix}"
+        counter = 2
+        while target.exists():
+            target = folder / f"{stem} ({counter}){path.suffix}"
+            counter += 1
+        command = [
+            "ffmpeg",
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{start:.3f}",
+            "-to",
+            f"{end:.3f}",
+            "-i",
+            str(path),
+            "-c",
+            "copy",
+            "-metadata",
+            f"track={number}",
+        ]
+        for key, value in (
+            ("artist", artist),
+            ("title", title),
+            ("album", album),
+            ("date", year if year else ""),
+        ):
+            if value:
+                command += ["-metadata", f"{key}={value}"]
+        command.append(str(target))
+        try:
+            result = subprocess.run(command, capture_output=True, text=True)
+        except OSError as err:
+            log.warning("Could not cut %s: %s", target.name, err)
+            continue
+        if result.returncode != 0 or not target.exists():
+            log.warning(
+                "Could not cut %s: %s", target.name, (result.stderr or "").strip()[:120]
+            )
+            continue
+        created.append(target)
+    return created
+
+
+
 def loud_window(levels: list[float], chunk_seconds: float) -> tuple[int, int] | None:
     """The first and last chunk of a side that carry music, or None when there is none."""
     if len(levels) < 3 or chunk_seconds <= 0:
@@ -1408,6 +1495,10 @@ class RipRecorder:
         self.format = cfg.rip_format
         # One peak dBFS per chunk, in order: the timeline `find_track_gaps()` splits on.
         self.levels: list[float] = []
+        # (seconds into the side, track) for every track named while this side recorded,
+        # so a split can cut and name pieces from what was actually heard.
+        self.tracks: list[tuple[float, dict]] = []
+
         self.chunk_seconds = 0.0
         self.wav_path: Path | None = None
         self._wav: "wave.Wave_write | None" = None
@@ -1435,6 +1526,7 @@ class RipRecorder:
         self.frames = 0
         self.peak = 0
         self.levels = []
+        self.tracks = []
         self.chunk_seconds = 0.0
 
     def write(self, data: bytes) -> None:
@@ -1671,6 +1763,32 @@ async def rip_worker(
             original = 0.0
         if not cfg.rip_split:
             return
+        marks = [
+            (position, info)
+            for position, info in (
+                (offset - original, info) for offset, info in recorder.tracks
+            )
+            if 0 <= position <= seconds - TRACK_MIN_SECONDS
+        ]
+        if len(marks) >= 2:
+            # A mark lands a few seconds late - Shazam needs a clip before it can answer - so
+            # move each one onto a silence break nearby when the side has one. A gapless side
+            # keeps the raw marks, which is the whole reason to split from metadata at all.
+            gaps = find_track_gaps(levels, chunk_seconds, seconds)
+            snapped: list[tuple[float, dict]] = []
+            for position, info in marks:
+                near = [gap for gap in gaps if abs(gap - position) <= TRACK_SNAP_SECONDS]
+                if near:
+                    position = min(near, key=lambda gap: abs(gap - position))
+                snapped.append((position, info))
+            snapped.sort(key=lambda item: item[0])
+            created = await asyncio.to_thread(split_rip_tracks, path, snapped, seconds)
+            if created:
+                note(
+                    status,
+                    "Split %s into %d tracks from what was playing" % (path.name, len(created)),
+                )
+                return
         cuts = find_track_gaps(levels, chunk_seconds, seconds)
         if not cuts:
             note(status, "No track gaps found in %s — left it whole" % path.name)
@@ -1909,6 +2027,10 @@ async def run(cfg: Config, client: mqtt.Client) -> None:
         last_track = track
         status["track"] = track
         write_cast_overlay(cfg, track)
+        if recorder.recording:
+            # Shazam names a track seconds after it starts; the split uses these marks and
+            # snaps them to a silence break when there is one near (see stop_rip).
+            recorder.tracks.append((recorder.seconds, dict(track)))
         status["last_answer"] = track.get("display") or track.get("title") or ""
         note(status, "Now playing: %s - %s (%s)" % (
             track["artist"] or "?", track["title"] or "?", track["album"] or "unknown album"))
