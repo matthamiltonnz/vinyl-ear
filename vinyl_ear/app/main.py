@@ -41,11 +41,15 @@ ARTWORK_KEEP = 5
 ALBUM_STORE = Path("/data/albums.json")
 # The rip options live in the web interface, so they need a home the add-on owns: the
 # add-on's own options are only written by the supervisor, and only at a restart.
-RIP_SETTINGS_FILE = Path("/data/rip-settings.json")
+# The add-on's web-UI settings (the file kept its old name from when only the rip
+# knobs lived here). The supervisor only writes add-on options at a restart, which is
+# the wrong shape for something you flip while a record plays, so these are edited in
+# the page and kept here.
+SETTINGS_FILE = Path("/data/rip-settings.json")
 # The manual listening switch, for installations with no `active_entity`. Off unless
 # it has been switched on, which is what the add-on means by "not listening".
 LISTENING_FILE = Path("/data/listening.json")
-RIP_SETTING_FIELDS = (
+SETTING_FIELDS = (
     "rip_dir",
     "rip_format",
     "rip_max_minutes",
@@ -55,8 +59,12 @@ RIP_SETTING_FIELDS = (
     "rip_auto_gain",
     "rip_auto_stop_seconds",
     "rip_split",
+    # What a manual cast sends. It lives here rather than in the add-on options because
+    # it is a "what do you feel like watching" choice, not an installation detail: the
+    # Node-RED automation names the stream in its own action data and never needs it.
+    "cast_mode",
 )
-VERSION = "0.11.39"
+VERSION = "0.11.40"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -249,15 +257,17 @@ def load_config() -> Config:
         stream_bitrate=int(raw.get("stream_bitrate", 128)),
         stream_format=str(raw.get("stream_format") or "mp3"),
         cast_enabled=bool(raw.get("cast_enabled", False)),
+        # "What to cast" moved into the web-UI settings in 0.11.40; this only reads an
+        # options.json that predates the move, before the supervisor pruned the key.
         cast_mode=str(raw.get("cast_mode") or "video").strip().lower(),
         video_source=str(raw.get("video_source") or "").strip(),
         input_type=str(raw.get("input_type") or "auto").strip().lower(),
     )
 
 
-def rip_settings(cfg: Config) -> dict[str, Any]:
+def web_settings(cfg: Config) -> dict[str, Any]:
     """The rip options as plain data: what the web UI shows and the settings file holds."""
-    return {name: getattr(cfg, name) for name in RIP_SETTING_FIELDS}
+    return {name: getattr(cfg, name) for name in SETTING_FIELDS}
 
 
 CAST_PLAY_MEDIA = 512  # media_player.SUPPORT_PLAY_MEDIA
@@ -294,11 +304,11 @@ def detect_input_type(cfg: Config, source: str, channels: int) -> str:
 
 
 
-def check_rip_settings(changes: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def check_settings(changes: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """Validate a partial update; returns (clean values, error message or "")."""
     clean: dict[str, Any] = {}
     for name, value in changes.items():
-        if name not in RIP_SETTING_FIELDS:
+        if name not in SETTING_FIELDS:
             continue  # not ours to change
         if name in {"rip_auto_start", "rip_auto_stop", "rip_auto_gain", "rip_trim", "rip_split"}:
             if not isinstance(value, bool):
@@ -337,18 +347,23 @@ def check_rip_settings(changes: dict[str, Any]) -> tuple[dict[str, Any], str]:
             except OSError as err:
                 return {}, "cannot write to %s (%s)" % (path, err)
             clean[name] = str(path)
+        elif name == "cast_mode":
+            text = str(value or "").strip().lower()
+            if text not in CAST_MODES:
+                return {}, "what to cast must be one of %s" % ", ".join(CAST_MODES)
+            clean[name] = text
     return clean, ""
 
 
-def apply_rip_settings(
+def apply_settings(
     cfg: Config, values: dict[str, Any], status: dict[str, Any] | None = None
 ) -> None:
     """Use new rip settings straight away and remember them; no restart is involved."""
     for name, value in values.items():
         setattr(cfg, name, value)
     try:
-        RIP_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        RIP_SETTINGS_FILE.write_text(json.dumps(rip_settings(cfg), indent=1, sort_keys=True))
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_FILE.write_text(json.dumps(web_settings(cfg), indent=1, sort_keys=True))
     except OSError as err:
         log.warning("Could not save the rip settings (%s)", err)
         if status is not None:
@@ -362,15 +377,15 @@ def apply_rip_settings(
         )
 
 
-def load_rip_settings(cfg: Config) -> None:
+def load_settings(cfg: Config) -> None:
     """Overlay the saved rip settings on the add-on options, seeding the file on first run."""
-    if RIP_SETTINGS_FILE.is_file():
+    if SETTINGS_FILE.is_file():
         try:
-            saved = json.loads(RIP_SETTINGS_FILE.read_text())
+            saved = json.loads(SETTINGS_FILE.read_text())
         except (OSError, ValueError) as err:
-            log.warning("Ignoring unreadable %s (%s)", RIP_SETTINGS_FILE, err)
+            log.warning("Ignoring unreadable %s (%s)", SETTINGS_FILE, err)
             return
-        clean, error = check_rip_settings(saved)
+        clean, error = check_settings(saved)
         if error:
             log.warning("Ignoring saved rip settings: %s", error)
             return
@@ -380,11 +395,11 @@ def load_rip_settings(cfg: Config) -> None:
             clean.setdefault("rip_auto_stop", bool(saved["rip_auto"]))
         for name, value in clean.items():
             setattr(cfg, name, value)
-        log.info("Rip settings: %s", rip_settings(cfg))
+        log.info("Rip settings: %s", web_settings(cfg))
         return
     # First start on this version: until now the add-on options were the settings, so keep
     # whatever they say by writing them into the file that is now the source of truth.
-    apply_rip_settings(cfg, rip_settings(cfg))
+    apply_settings(cfg, web_settings(cfg))
 
 
 def rms_to_dbfs(rms: float) -> float:
@@ -3152,9 +3167,25 @@ async function castAction(action) {
   }
 }
 
-$("castMode").onchange = (event) => {
+$("castMode").onchange = async (event) => {
   castModeChoice = event.target.value;
   renderCast(lastStatus);
+  // "What to cast" is a setting, not a per-cast flag: save it so the next manual cast,
+  // the Add-on page and anything else that asks the add-on all agree.
+  try {
+    const response = await fetch("api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cast_mode: castModeChoice }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    $("castHint").textContent = response.ok
+      ? `a manual cast will send ${castModeChoice}`
+      : (payload.error || "could not save what to cast");
+  } catch (err) {
+    $("castHint").textContent = "could not save what to cast";
+  }
+  refresh();
 };
 $("castStart").onclick = () => castAction("start");
 $("castStop").onclick = () => castAction("stop");
@@ -3287,7 +3318,7 @@ async def web_server(
         mid_rip = recording_name()
         payload["rips"] = [item for item in rips if item["name"] != mid_rip]
         payload["rip_dir"] = cfg.rip_dir
-        payload["settings"] = rip_settings(cfg)
+        payload["settings"] = web_settings(cfg)
         payload["active_entity"] = cfg.active_entity
         # The chunk loop is the only writer of `holding`, but it only runs while audio
         # arrives: taking the on/off flags from it made the page say "off" after the
@@ -3403,9 +3434,16 @@ async def web_server(
         if action == "stop":
             await cast.stop(pause=True)
             return web.json_response({"cast": "stopped"})
-        mode = str(body.get("mode") or cast.mode or cfg.cast_mode)
+        mode = str(body.get("mode") or cfg.cast_mode or "video").strip().lower()
         if mode not in CAST_MODES:
             raise web.HTTPBadRequest(text="mode must be one of " + ", ".join(CAST_MODES))
+        if mode != cfg.cast_mode:
+            # "What to cast" is a web-UI setting, not a per-cast flag: remember what was
+            # asked for, so the page, the next manual cast and the next playlist poll all
+            # agree. (The Node-RED automation never sends this — it names its own stream.)
+            clean, error = check_settings({"cast_mode": mode})
+            if not error and clean:
+                await asyncio.to_thread(apply_settings, cfg, clean, status)
         target = str(body.get("target") or "")
         if not target:
             raise web.HTTPBadRequest(text="choose a cast target first")
@@ -3455,15 +3493,22 @@ async def web_server(
             body = None
         if not isinstance(body, dict):
             return web.json_response({"error": "send a JSON object"}, status=400)
-        clean, error = check_rip_settings(body)
+        clean, error = check_settings(body)
         if error:
             return web.json_response({"error": error}, status=400)
         if not clean:
             return web.json_response(
-                {"error": "nothing to change", "settings": rip_settings(cfg)}, status=400
+                {"error": "nothing to change", "settings": web_settings(cfg)}, status=400
             )
-        await asyncio.to_thread(apply_rip_settings, cfg, clean, status)
-        return web.json_response({"ok": True, "settings": rip_settings(cfg)})
+        await asyncio.to_thread(apply_settings, cfg, clean, status)
+        if "cast_mode" in clean and cast is not None:
+            # The pipeline bakes the audio in when it starts, so a new "what to cast"
+            # only takes effect from the next start — stop it now, otherwise the next
+            # playlist poll would keep serving the old shape.
+            cast.mode = cfg.cast_mode
+            if cast.running:
+                await cast.stop()
+        return web.json_response({"ok": True, "settings": web_settings(cfg)})
 
     async def api_delete(request: web.Request) -> web.StreamResponse:
         if request.match_info["name"] == recording_name():
@@ -3844,6 +3889,10 @@ class VideoCast:
         if self.running:
             self.touch()
             return True
+        # "What to cast" is the saved setting; api_cast keeps it in step with any per-cast
+        # mode it was given, so the pipeline is always built from the same value the page
+        # shows.
+        self.mode = self.cfg.cast_mode
         if self.mode == "audio":
             # An audio-only cast is the radio itself and never starts a picture. If
             # something asks for the playlist anyway, the pipeline it gets is video —
@@ -4437,7 +4486,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)-8s %(message)s",
         level=getattr(logging, cfg.log_level.upper(), logging.INFO),
     )
-    load_rip_settings(cfg)
+    load_settings(cfg)
     write_cast_overlay(cfg, None)
     log.info(
         "Vinyl Ear %s starting (device=%s, gate=%.0f dBFS, clip=%ss, poll=%ss)",

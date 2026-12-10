@@ -696,20 +696,27 @@ and the switch entity drives `.../rip/set`. `rip_max_minutes` bounds a forgotten
 Files land in `rip_dir`, `/share/vinyl-rips` by default, which is why the manifest now maps
 `share:rw`.
 
-### Where the rip settings live (0.10.0, extended 0.11.0)
+### Where the web settings live (0.10.0, extended 0.11.0 and 0.11.40)
 
 The rip knobs are **not add-on options**: they are edited in the web UI (`PATCH /api/settings`)
-and kept in `RIP_SETTINGS_FILE` (`/data/rip-settings.json`), because the supervisor only writes
-options at a restart and that is the wrong shape for a switch you flip while a record plays.
-`Config` is therefore *not* frozen — every task holds the same object and `apply_rip_settings()`
+and kept in `SETTINGS_FILE` (`/data/rip-settings.json` — the name is historical), because the
+supervisor only writes options at a restart and that is the wrong shape for a switch you flip
+while a record plays. **"What to cast" (`cast_mode`) moved here too in 0.11.40**, for the same
+reason: it is a "what do you feel like watching" choice, not an installation detail. The
+Casting panel's `sending` dropdown saves it, `api_cast` saves whatever `mode` a caller passes,
+and `VideoCast.start()` builds the pipeline from it — the Node-RED automation never needs it
+because it names the stream in its own action data. The old `cast_mode` option is gone from
+`config.yaml`; an install that had it set to something other than `video` has to pick once in
+the page, because the supervisor prunes the key before the add-on can read it.
+`Config` is therefore *not* frozen — every task holds the same object and `apply_settings()`
 mutates its fields, so the next decision (the auto-rip block, the next `recorder.start()`, the
 next split) sees the new value immediately; only the file write is blocking, hence the
-`asyncio.to_thread`. `load_rip_settings()` overlays the file on the options at startup and, when
+`asyncio.to_thread`. `load_settings()` overlays the file on the options at startup and, when
 the file is missing (first run on this version), seeds it from whatever the add-on options say —
 so an upgrade keeps the settings it had. The old `rip_*` keys have been removed from
 `config.yaml`; the supervisor prunes them from `/data/options.json` (it logs a warning about an
 option outside the schema until it does). 0.11.0 added `rip_auto_start`, `rip_auto_stop` and
-`rip_trim` to the file: `load_rip_settings()` maps a saved `rip_auto` onto both halves when the
+`rip_trim` to the file: `load_settings()` maps a saved `rip_auto` onto both halves when the
 new keys are absent, so an upgrade keeps whatever it meant, while `load_config()` keeps the same
 fallback for a `/data/options.json` written by 0.10.x.
 
@@ -830,14 +837,14 @@ publishes to `.../rip` into `status["rip"]`, so the page agrees with Home Assist
 construction. The page polls `/api/status` once a second. `POST /api/rip` with
 `{"action":"start"|"stop"|"gain"}` puts `ON`/`OFF`/`GAIN` on **the same `commands` queue the
 MQTT switch uses**, so there is one worker and one code path. The **Casting** panel's
-`sending` dropdown picks `video`, `video + audio` or `audio only` and posts it as `mode` to
-`POST /api/cast` (the server has accepted `mode` from `CAST_MODES` all along; the page simply
-stopped offering it and always sent video). The two audio options are disabled when
-`stream_enabled` is off, the dropdown starts from `cast.mode_now` (what the pipeline is
-actually doing) and then keeps whatever the user picked, and an `audio` cast sets
-`cast.mode` so the published state matches. `PATCH /api/settings` changes
-the rip settings (validated in `check_rip_settings()`, applied by `apply_rip_settings()` — see
-*Where the rip settings live*), and both `/api/status` and the answer carry the settings so the
+`sending` dropdown picks `video`, `video + audio` or `audio only`, saves it as the
+`cast_mode` setting (`PATCH /api/settings`, so it survives a reload and a restart) and sends
+it as `mode` on the cast itself. The two audio options are disabled when `stream_enabled` is
+off, the dropdown starts from `cast.mode_now` (what the pipeline is actually doing) and then
+keeps whatever the user picked, and an `audio` cast sets `cast.mode` so the published state
+matches. `PATCH /api/settings` changes
+the rip settings (validated in `check_settings()`, applied by `apply_settings()` — see
+*Where the web settings live*), and both `/api/status` and the answer carry the settings so the
 form can be filled from the same poll. Recordings are served by *name* only
 (`GET /files/<name>`, `?download=1`, `DELETE`), resolved inside `rip_dir` with a parent
 check: there is no path parameter to traverse, and this is the add-on's only write/delete

@@ -94,15 +94,6 @@ configuration:
       8100, so a TV shows the cover art. A Cast receiver renders text and video and nothing
       else - it will not draw an image from a dashboard - which is why the sleeve has to
       travel inside the frames. The stream only runs while something is playing it.
-  cast_mode:
-    name: What to cast
-    description: >-
-      "video" sends the camera with the sleeve and the text drawn on it. "both" adds the
-      record's audio to that picture, and needs the radio stream on, because that is where
-      the audio comes from. "audio" sends the radio stream alone, with the sleeve and the
-      title as media metadata - the only cover art a Cast receiver will draw for an audio
-      stream. Whichever is chosen, the address to cast is on the add-on page; the target
-      device is chosen there too, so an automation can pass its own.
   video_source:
     name: Camera source
     description: >-
