@@ -781,6 +781,15 @@ patch the storage file from those, do not hand-edit the JSON.
     card ever renders as a blank box on that client, the square `/still.jpg` markdown tile
     is the fallback.
 
+    There is also a **`Turntable` panel view** (`type: panel`, one iframe on `/embed`, mirrored in
+    `lovelace/turntable-panel-view.yaml`). Casting a *view* (`cast.show_lovelace_view`, view_path
+    `turntable`) puts the composite on the television with no media UI at all — no progress bar,
+    no timer — and the sleeve and track text are in the picture because the add-on burns them in.
+    That is the answer to two complaints at once (the receiver's overlay, and a dashboard whose
+    own cards do not draw the artwork there); the only thing it needs is a client that renders an
+    iframe. Verified in a browser on this LAN: `/embed` loads and its `<video>` pulls `/cast.mp4`
+    (the request's referer is `http://<home-assistant>:8100/embed`).
+
 
 
 ## Ripping

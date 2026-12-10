@@ -1,0 +1,28 @@
+# The `Turntable` panel view: one card, the live composite, nothing else.
+#
+# Cast *this view* (`cast.show_lovelace_view`, view_path: turntable) instead of casting the
+# media URL when the television should show the record with its sleeve and track text but
+# without the Default Media Receiver's progress/timer overlay. A dashboard cast has no media
+# UI; the artwork and metadata are in the picture because the add-on burns them in.
+#
+# `/embed` is the add-on's own page (port 8100) whose <video> plays /cast.mp4 and crops it to
+# fill the box. Replace the address with your Home Assistant host, as everywhere else here.
+title: Turntable
+path: turntable
+type: panel
+cards:
+  - type: iframe
+    url: http://<home-assistant>:8100/embed
+    aspect_ratio: 56.25%
+    card_mod:
+      style: |
+        ha-card {
+          padding: 0 !important;
+          overflow: hidden;
+          height: 100% !important;
+        }
+        iframe {
+          width: 100% !important;
+          height: 100% !important;
+          border: 0;
+        }
