@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.47"
+VERSION = "0.11.50"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3077,10 +3077,11 @@ let lastStatus = {};
 
 function castUrls() {
   return {
-    // The playlist, not /cast.ts: a Cast receiver fetches a bare MPEG-TS, plays
-    // nothing and hangs up after about eight seconds (measured on this box),
-    // while it plays live HLS happily.
-    video: `http://${location.hostname}:${castPort}/cast.m3u8`,
+    // Fragmented MP4, not the HLS playlist: the receiver on this television plays
+    // 18-28 s of a sliding live playlist and then sits on "buffering" for ever, while
+    // a stream that just keeps growing plays on. /cast.ts (bare MPEG-TS) is dropped
+    // after about 1.2 MB, and /cast.m3u8 remains for players that want a playlist.
+    video: `http://${location.hostname}:${castPort}/cast.mp4`,
     audio: `http://${location.hostname}:${audioPort}/stream.mp3`,
   };
 }
@@ -3478,7 +3479,7 @@ async def web_server(
             await cast.stop()
         if not await cast.start(force=True):
             raise web.HTTPInternalServerError(text="could not start the cast picture")
-        kind = "video/mp2t" if url.endswith(".ts") else "application/x-mpegurl"
+        kind = cast_content_type(url)
         played = await play_cast(cfg, url, content_type=kind, target=target)
         if played:
             cast.last_cast = (target, url, kind)
@@ -3818,6 +3819,36 @@ def cast_graph(cfg: Config) -> str:
     )
 
 
+def cast_content_type(url: str) -> str:
+    """What a media player should be told this URL is."""
+    if url.endswith(".mp4"):
+        return "video/mp4"
+    if url.endswith(".ts"):
+        return "video/mp2t"
+    return "application/x-mpegurl"
+
+
+def cast_stream_tail(container: str) -> list[str]:
+    """The muxer that turns composited frames into something a receiver will play.
+
+    ``mp4`` is fragmented MP4 — ``empty_moov`` writes the header first and every fragment
+    starts at a keyframe — so the client sees one file that keeps growing. That is the shape
+    the Cast receiver on this television handles; it plays 18-28 s of a *sliding* live HLS
+    playlist and then gives up (see AGENTS.md). ``ts`` is the single-transport-stream
+    fallback for VLC.
+    """
+    if container == "mp4":
+        return [
+            "-f", "mp4",
+            "-movflags", "empty_moov+default_base_moof+frag_keyframe",
+            "-frag_duration", "1000000",
+            "pipe:1",
+        ]
+    return ["-f", "mpegts", "-muxdelay", "0", "pipe:1"]
+
+
+
+
 def cast_inputs(cfg: Config, mode: str) -> tuple[list[str], list[str]]:
     """ffmpeg inputs (camera, sleeve pipe, optional radio) and the map for them."""
     source = cfg.video_source or CAST_SOURCE_DEFAULT
@@ -4087,7 +4118,7 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             headers={"Content-Type": "video/mp2t", "Access-Control-Allow-Origin": "*"},
         )
 
-    async def live_ts(request: web.Request) -> web.StreamResponse:
+    async def live_picture(request: web.Request, container: str) -> web.StreamResponse:
         """The picture as continuous MPEG-TS: no playlist, no segments, no LIVE flag.
 
         A Cast receiver plays this as BUFFERED, which is what it is, so Home Assistant's
@@ -4104,7 +4135,7 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             "-filter_complex", cast_graph(cfg), "-map", "[o]", *audio_outputs,
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
             "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "30",
-            "-f", "mpegts", "-muxdelay", "0", "pipe:1",
+            *cast_stream_tail(container),
         ]
         try:
             process = await asyncio.create_subprocess_exec(
@@ -4134,14 +4165,18 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
         watcher = asyncio.create_task(collect_errors())
         response = web.StreamResponse(
             headers={
-                "Content-Type": "video/mp2t",
+                "Content-Type": "video/mp4" if container == "mp4" else "video/mp2t",
                 "Cache-Control": "no-cache, no-store",
                 "Access-Control-Allow-Origin": "*",
                 "Connection": "close",
             }
         )
         await response.prepare(request)
-        log.info("Cast picture streaming as MPEG-TS to %s", request.remote)
+        log.info(
+            "Cast picture streaming as %s to %s",
+            "MP4" if container == "mp4" else "MPEG-TS",
+            request.remote,
+        )
         sent = 0
         try:
             while True:
@@ -4170,6 +4205,49 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
                     request.remote, " | ".join(errors) or "nothing at all",
                 )
         return response
+    async def live_ts(request: web.Request) -> web.StreamResponse:
+        """The picture as continuous MPEG-TS: a single .ts for VLC and friends."""
+        return await live_picture(request, "ts")
+
+    async def live_mp4(request: web.Request) -> web.StreamResponse:
+        """The picture as one growing fragmented MP4.
+
+        No playlist and no segment numbers, which is exactly what this television's
+        Default Media Receiver will not do with a sliding live HLS playlist: it plays
+        some of it and then sits on "buffering" for ever.
+        """
+        return await live_picture(request, "mp4")
+    async def still(request: web.Request) -> web.StreamResponse:
+        """The camera's own still, proxied onto the port the receiver can already reach.
+
+        The dashboard tile cannot use /api/camera_proxy (no Home Assistant session on a Cast
+        receiver) and a go2rtc URL depends on the television being able to open port 1984.
+        This server is the one it is pulling the picture from, so serving the frame from here
+        removes both questions. Nothing is cached: every request fetches a fresh frame.
+        """
+        source = cfg.video_source or CAST_SOURCE_DEFAULT
+        host = source.split("//", 1)[-1].split("/", 1)[0].rsplit(":", 1)[0]
+        name = source.rstrip("/").rsplit("/", 1)[-1] or cfg.device_name
+        url = "http://%s:1984/api/frame.jpeg?src=%s" % (host, name)
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    url, timeout=aiohttp.ClientTimeout(total=5)
+                ) as answer:
+                    if answer.status != 200:
+                        return web.Response(status=502, text="no frame from go2rtc")
+                    frame = await answer.read()
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return web.Response(status=502, text="no frame from go2rtc")
+        return web.Response(
+            body=frame,
+            content_type="image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+
+
 
     async def info(request: web.Request) -> web.StreamResponse:
         track = status.get("track") or {}
@@ -4177,15 +4255,19 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             {
                 "running": cast.running,
                 "port": CAST_PORT,
-                "url": f"http://<home-assistant>:{CAST_PORT}/cast.m3u8",
+                "url": f"http://<home-assistant>:{CAST_PORT}/cast.mp4",
+                "playlist": f"http://<home-assistant>:{CAST_PORT}/cast.m3u8",
+                "still": f"http://<home-assistant>:{CAST_PORT}/still.jpg",
                 "track": track.get("display", ""),
             }
         )
 
     app.router.add_get("/cast.m3u8", playlist)
     app.router.add_get("/cast.ts", live_ts)
+    app.router.add_get("/cast.mp4", live_mp4)
     app.router.add_get("/cast{name}", segment)
     app.router.add_get("/", info)
+    app.router.add_get("/still.jpg", still)
     app.router.add_get("/info", info)
     runner = web.AppRunner(app)
     await runner.setup()
@@ -4230,7 +4312,7 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             else:
                 targets = await casting_targets()
             for target, url in targets:
-                kind = "video/mp2t" if url.endswith(".ts") else "application/x-mpegurl"
+                kind = cast_content_type(url)
                 await play_cast(cfg, url, content_type=kind, target=target)
             continue
         if time.monotonic() - cast.last_request > CAST_IDLE_STOP_SECONDS:

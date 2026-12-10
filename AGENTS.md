@@ -676,12 +676,15 @@ patch the storage file from those, do not hand-edit the JSON.
     composite (`mode: both` — position never moved), `camera.play_stream` (Home Assistant's own
     HLS answered 404 and the cast integration refused the signed URL as being "from internal_url").
     A `/cast.ts` single-TS fallback is dropped by the same receiver after about 1.2 MB. The next
-    thing to try is **progressive fragmented MP4** (`-movflags
-    empty_moov+default_base_moof+frag_keyframe`, `-f mp4`, served chunked through the same
-    `StreamBuffer` fan-out the radio uses): a growing MP4 is the one shape the Default Media
-    Receiver has always coped with, and it needs no playlist at all. Until then, the picture on
-    this television comes from casting the *dashboard*, which works — with the camera tile as the
-    markdown still described below.
+    **Fragmented MP4 fixed it (0.11.48).** `/cast.mp4` is the same composite through the
+    same one-ffmpeg-per-listener handler, only muxed as `-f mp4 -movflags
+    empty_moov+default_base_moof+frag_keyframe -frag_duration 1000000` (`cast_stream_tail()`);
+    `/cast.ts` stays for VLC, `/cast.m3u8` for players that want a playlist, and the page's
+    Cast button, `api_cast` and the stall watchdog all take their content type from
+    `cast_content_type()`. Measured on the television: `media_position` 10.8 s to 36.1 s to
+    67.9 s with no gap and the state `playing` throughout, where HLS died at 18-28 s, and
+    ffmpeg on the same URL decodes 20 s with no warnings. So this television no longer needs
+    the dashboard cast to show the picture.
 
 
 
@@ -740,10 +743,12 @@ patch the storage file from those, do not hand-edit the JSON.
     That stock card then *also* rendered as the same blank "Configuration error" on the client
     the panel is actually read on, so the tile is not a camera card at all any more: it is a
     **markdown card** holding
-    `<img src="/api/camera_proxy/camera.turntable?t={{ now().timestamp() | int }}">`. Markdown is
+    `<img src="http://<home-assistant>:8100/still.jpg?t={{ now().timestamp() | int }}">`.
+    Markdown is
     provable on that screen — the sleeve card beside it is markdown — while every card that
     pulls the camera/stream machinery is not. The `?t=` stamp is what makes the browser refetch
-    (`/api/camera_proxy` sends no `Cache-Control`, so the same URL is never refetched), and a
+    (`/cast*` answers `no-store`, and a fixed URL is fetched once and then never again),
+    and a
     template that uses `now()` is re-rendered by Home Assistant once a minute, so the still
     follows the room. It is a still, not video, and that is the trade: live video in a dashboard
     needs a current browser, and the TV's is Chrome 92 (`… Chrome/92.0.4515.0 … CrKey/1.56 …` in

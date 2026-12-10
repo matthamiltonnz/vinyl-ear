@@ -68,5 +68,12 @@ card:
           # sitting in bars - and border-radius matches the artwork card's 10px. Live video here needs a current browser; on this television it
           # comes from a dashboard cast of the composite, not from this tile.
           content: >-
-            <img src="http://192.168.234.3:1984/api/frame.jpeg?src=Turntable&t={{ now().timestamp() | int }}"
+            <img src="http://192.168.234.3:8100/still.jpg?t={{ now().timestamp() | int }}"
             style="display:block;width:100%;aspect-ratio:1/1;object-fit:cover;object-position:50% 50%;border-radius:10px">
+          card_mod:
+            style: |
+              ha-card {
+                padding: 0 !important;
+                overflow: hidden;
+                aspect-ratio: 1 / 1;
+              }
