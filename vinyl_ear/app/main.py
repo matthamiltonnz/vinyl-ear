@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.38"
+VERSION = "0.11.39"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3844,6 +3844,12 @@ class VideoCast:
         if self.running:
             self.touch()
             return True
+        if self.mode == "audio":
+            # An audio-only cast is the radio itself and never starts a picture. If
+            # something asks for the playlist anyway, the pipeline it gets is video —
+            # and mode_now has to say so, or the page shows "audio only" while the TV
+            # plays the camera.
+            self.mode = "video"
         for stale in CAST_DIR.glob("cast*"):
             try:
                 stale.unlink()
