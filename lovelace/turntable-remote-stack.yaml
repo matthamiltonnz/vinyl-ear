@@ -52,18 +52,15 @@ card:
               {%- if not state_attr('sensor.vinyl_ear_turntable_now_playing', 'artwork') %}
               ha-card { display: none !important; }
               {%- endif %}
-        - type: camera
-          # A stock camera card, not custom:webrtc-camera: that custom card stopped
-          # rendering ("Configuration error") on Home Assistant 2026.12, and a Cast
-          # receiver cannot paint one either. The entity is a Generic camera created in
-          # the UI pointing at go2rtc (rtsp://127.0.0.1:8554/<device_name> for the live
-          # stream, /api/frame.jpeg?src=<device_name> for the still), so nothing here is
-          # installation specific.
-          entity: camera.turntable
-          camera_view: live
-          card_mod:
-            style: |
-              ha-card {
-                aspect-ratio: 1 / 1;
-                height: auto !important;
-              }
+        - type: markdown
+          # Not a camera card. Neither custom:webrtc-camera nor the stock camera card
+          # renders on the client this panel is read on - both show Home Assistant's
+          # blank "Configuration error" - while markdown provably does, because the
+          # sleeve card beside it is markdown. The picture is the Generic camera's own
+          # still, fetched with the browser's session cookie; the ?t= stamp makes it
+          # refetch whenever the card re-renders, and a template that uses now() makes
+          # Home Assistant re-render it once a minute. Live video in this panel needs a
+          # current browser; on a Cast receiver it comes from the add-on's composite.
+          content: >-
+            <img src="/api/camera_proxy/camera.turntable?t={{ now().timestamp() | int }}"
+            style="width: 100%; border-radius: 8px; display: block;">

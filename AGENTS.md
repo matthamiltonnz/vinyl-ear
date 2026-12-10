@@ -715,6 +715,20 @@ patch the storage file from those, do not hand-edit the JSON.
     `http://supervisor/core/api` must answer `200 image/jpeg` with real bytes, and
     `supported_features` must include 2.
 
+    That stock card then *also* rendered as the same blank "Configuration error" on the client
+    the panel is actually read on, so the tile is not a camera card at all any more: it is a
+    **markdown card** holding
+    `<img src="/api/camera_proxy/camera.turntable?t={{ now().timestamp() | int }}">`. Markdown is
+    provable on that screen — the sleeve card beside it is markdown — while every card that
+    pulls the camera/stream machinery is not. The `?t=` stamp is what makes the browser refetch
+    (`/api/camera_proxy` sends no `Cache-Control`, so the same URL is never refetched), and a
+    template that uses `now()` is re-rendered by Home Assistant once a minute, so the still
+    follows the room. It is a still, not video, and that is the trade: live video in a dashboard
+    needs a current browser, and the TV's is Chrome 92 (`… Chrome/92.0.4515.0 … CrKey/1.56 …` in
+    the add-on's own log). The live picture on the TV comes from the composite cast, which is
+    the whole reason the composite exists.
+
+
 
 ## Ripping
 
