@@ -754,10 +754,16 @@ patch the storage file from those, do not hand-edit the JSON.
     needs a current browser, and the TV's is Chrome 92 (`… Chrome/92.0.4515.0 … CrKey/1.56 …` in
     the add-on's own log). The live picture on the TV comes from the composite cast, which is
     the whole reason the composite exists.
-    The `<img>` also carries `aspect-ratio:1/1;object-fit:cover;border-radius:10px` so the tile
-    is square like the sleeve next to it and *crops* rather than letterboxes: in a
-    horizontal-stack the taller square card otherwise left the 16:9 picture sitting in bars.
-    `object-position:50% 50%` is the knob if the crop ever takes too much of the tonearm.
+    Inline CSS in that markdown is *not* honoured on the client that renders it: an
+    `aspect-ratio:1/1;object-fit:cover` image came out as the plain 16:9 frame with bars under
+    it in the taller card (the 1080x1080 tile, the sleeve beside it, and a card_mod
+    `aspect-ratio` made no difference to the picture). So the crop is done server-side
+    instead: `/still.jpg` centre-crops the frame with ffmpeg (`crop=min(iw\,ih):min(iw\,ih)`
+    in `square_frame()`) and serves a **square 1080x1080 JPEG**, which cannot be styled away —
+    the card takes the picture's own proportions, exactly like the sleeve. card_mod is kept
+    only to drop the card's padding (`padding: 0 !important; overflow: hidden`).
+    `object-position` no longer exists; if the square crop ever takes too much of the tonearm,
+    the crop offset in `square_frame()` is the knob.
 
 
 

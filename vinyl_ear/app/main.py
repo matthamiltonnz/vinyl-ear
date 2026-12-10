@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.50"
+VERSION = "0.11.51"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3828,6 +3828,33 @@ def cast_content_type(url: str) -> str:
     return "application/x-mpegurl"
 
 
+def square_frame(frame: bytes) -> bytes:
+    """Centre-crop a 16:9 camera frame to a square JPEG.
+
+    The panel tile sits beside a square sleeve, and on the client that reads this dashboard
+    a 16:9 picture in a taller card leaves bars under it - inline CSS in the markdown does
+    not survive there. An image that *is* square cannot be styled away: the card takes the
+    picture's own proportions, exactly like the sleeve next to it.
+    """
+    try:
+        cropped = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-f", "mjpeg", "-i", "pipe:0",
+                "-vf", "crop=min(iw\\,ih):min(iw\\,ih)",
+                "-frames:v", "1", "-f", "mjpeg", "pipe:1",
+            ],
+            input=frame,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return frame
+    return cropped.stdout if cropped.returncode == 0 and cropped.stdout else frame
+
+
 def cast_stream_tail(container: str) -> list[str]:
     """The muxer that turns composited frames into something a receiver will play.
 
@@ -4237,6 +4264,7 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
                     if answer.status != 200:
                         return web.Response(status=502, text="no frame from go2rtc")
                     frame = await answer.read()
+                    frame = await asyncio.to_thread(square_frame, frame)
         except (aiohttp.ClientError, asyncio.TimeoutError):
             return web.Response(status=502, text="no frame from go2rtc")
         return web.Response(
