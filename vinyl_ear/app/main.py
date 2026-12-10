@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.51"
+VERSION = "0.11.52"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3828,6 +3828,37 @@ def cast_content_type(url: str) -> str:
     return "application/x-mpegurl"
 
 
+CAST_EMBED_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  video { display: block; width: 100%; height: 100%; object-fit: cover; }
+</style>
+</head>
+<body>
+<video src="/cast.mp4" autoplay muted playsinline></video>
+<script>
+  // A pipeline restart ends the stream, and a frozen frame on a turntable is worse than a
+  // short black moment: ask for a new stream rather than sit on the old one. The encoder is
+  // started by the request itself, so this costs nothing while nothing is watching.
+  const video = document.querySelector("video");
+  const restart = () => {
+    setTimeout(() => {
+      video.src = "/cast.mp4?t=" + Date.now();
+      video.play().catch(() => {});
+    }, 2000);
+  };
+  video.addEventListener("ended", restart);
+  video.addEventListener("error", restart);
+</script>
+</body>
+</html>
+"""
+
+
 def square_frame(frame: bytes) -> bytes:
     """Centre-crop a 16:9 camera frame to a square JPEG.
 
@@ -3866,9 +3897,15 @@ def cast_stream_tail(container: str) -> list[str]:
     """
     if container == "mp4":
         return [
+            # Half-second fragments, flushed as they are written: the receiver on this
+            # television sits a good few seconds behind, and every second ffmpeg holds back
+            # is another second the picture is behind the record. `-frag_keyframe` still
+            # means no fragment starts mid-GOP, so -g 15 (0.5 s at 30 fps) is what makes
+            # 0.5 s fragments possible.
             "-f", "mp4",
             "-movflags", "empty_moov+default_base_moof+frag_keyframe",
-            "-frag_duration", "1000000",
+            "-frag_duration", "500000",
+            "-flush_packets", "1",
             "pipe:1",
         ]
     return ["-f", "mpegts", "-muxdelay", "0", "pipe:1"]
@@ -3994,7 +4031,7 @@ class VideoCast:
             *audio_inputs,
             "-filter_complex", cast_graph(self.cfg), "-map", "[o]", *audio_outputs,
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "30",
+            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "15",
             "-f", "hls", "-hls_time", "2", "-hls_list_size", str(CAST_SEGMENTS),
             # temp_file: a segment only appears under its real name once it is
             # complete, so a receiver that asks a moment early can never be
@@ -4161,7 +4198,7 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             *audio_inputs,
             "-filter_complex", cast_graph(cfg), "-map", "[o]", *audio_outputs,
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "30",
+            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "15",
             *cast_stream_tail(container),
         ]
         try:
@@ -4244,6 +4281,17 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
         some of it and then sits on "buffering" for ever.
         """
         return await live_picture(request, "mp4")
+    async def embed(request: web.Request) -> web.StreamResponse:
+        """A bare page that plays the picture, for an iframe in the dashboard.
+
+        Home Assistant's camera cards need a current browser and the markdown tile can only
+        carry a still, so the live picture in the panel comes from here: a <video> element
+        playing the same fragmented MP4 the television plays, cropped by this page to fill
+        whatever box the card gives it.
+        """
+        return web.Response(text=CAST_EMBED_HTML, content_type="text/html")
+
+
     async def still(request: web.Request) -> web.StreamResponse:
         """The camera's own still, proxied onto the port the receiver can already reach.
 
@@ -4296,6 +4344,7 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
     app.router.add_get("/cast{name}", segment)
     app.router.add_get("/", info)
     app.router.add_get("/still.jpg", still)
+    app.router.add_get("/embed", embed)
     app.router.add_get("/info", info)
     runner = web.AppRunner(app)
     await runner.setup()

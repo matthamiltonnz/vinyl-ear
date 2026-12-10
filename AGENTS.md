@@ -685,6 +685,12 @@ patch the storage file from those, do not hand-edit the JSON.
     67.9 s with no gap and the state `playing` throughout, where HLS died at 18-28 s, and
     ffmpeg on the same URL decodes 20 s with no warnings. So this television no longer needs
     the dashboard cast to show the picture.
+    Latency is the receiver's buffer, not the encoder: fragments are half a second with
+    `-flush_packets 1` and a 0.5 s GOP (`-g 15`), which is everything ffmpeg holds back, and
+    the rest is the Default Media Receiver sitting several seconds behind — it reports a
+    `media_duration` that grows with what it has buffered, which is also why it draws its
+    own progress/timer overlay. There is no cast option to hide that overlay; casting the
+    *dashboard* instead avoids it, because the tile there is an iframe (see below).
 
 
 
@@ -764,6 +770,16 @@ patch the storage file from those, do not hand-edit the JSON.
     only to drop the card's padding (`padding: 0 !important; overflow: hidden`).
     `object-position` no longer exists; if the square crop ever takes too much of the tonearm,
     the crop offset in `square_frame()` is the knob.
+
+    A still is not what a turntable panel wants, so 0.11.52 puts live video there instead:
+    the tile is an **iframe** on `http://<home-assistant>:8100/embed`, a bare page whose
+    `<video>` plays the same `/cast.mp4` the television plays and crops it with
+    `object-fit: cover` to fill the box it is given. That is the one way to get a live
+    picture in front of a client that will not render Home Assistant's camera cards, and it
+    also sidesteps the receiver's own progress overlay, because a dashboard cast has no
+    media UI. `aspect_ratio: 100%` keeps the tile square beside the sleeve; if the iframe
+    card ever renders as a blank box on that client, the square `/still.jpg` markdown tile
+    is the fallback.
 
 
 

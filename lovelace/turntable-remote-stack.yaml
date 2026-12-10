@@ -67,11 +67,11 @@ card:
           # in a horizontal-stack the taller square card otherwise left the 16:9 picture
           # sitting in bars - and border-radius matches the artwork card's 10px. Live video here needs a current browser; on this television it
           # comes from a dashboard cast of the composite, not from this tile.
-          content: >-
-            <img src="http://192.168.234.3:8100/still.jpg?t={{ now().timestamp() | int }}">
-          card_mod:
-            style: |
-              ha-card {
-                padding: 0 !important;
-                overflow: hidden;
-              }
+          # An iframe, not a camera card and not the still: /embed is a bare page whose
+          # <video> plays the same fragmented MP4 the television plays (cropped by that
+          # page to fill the box), so the panel shows live video. aspect_ratio 100% keeps it
+          # square like the sleeve beside it; if the card ever renders as a blank box, the
+          # square /still.jpg tile is the fallback.
+          type: iframe
+          aspect_ratio: 100%
+          url: http://192.168.234.3:8100/embed
