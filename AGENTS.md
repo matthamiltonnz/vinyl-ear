@@ -633,6 +633,23 @@ patch the storage file from those, do not hand-edit the JSON.
     waits up to 3 s for a segment to be renamed into place, so a receiver that asks for the
     next one a moment early is not handed a stub.
 
+    **A pipeline can be alive, be fed, and still produce nothing.** Measured live: ffmpeg
+    with `wchar: 0` after twenty minutes, `rchar` growing (the feeder was fine), CPU time
+    frozen, and `cat /proc/<pid>/wchan` = `anon_pipe_read` — while go2rtc showed **0
+    consumers** for the stream. Its RTSP consumer had been dropped (anything that asks go2rtc
+    for a frame, including a diagnostic `curl /api/frame.jpeg`, can re-create the producer and
+    disconnect the old consumer), and ffmpeg has no way to notice: `-reconnect`,
+    `-reconnect_streamed` and `-rw_timeout` are all **"Option not found"** for an rtsp input in
+    this image, and passing them makes ffmpeg exit at once. So the picture is supervised in
+    the add-on instead: if `cast.m3u8` has not moved for `CAST_STALL_SECONDS` (20 s) while the
+    process is alive, it logs *"Cast picture wrote nothing for 20s (ffmpeg alive, playlist
+    frozen) — restarting it"*, stops and restarts the pipeline. Verified by `SIGSTOP`-ping
+    ffmpeg: the warning and the restart appear 21 s later and segments roll again. Before
+    that, the receiver sat on "buffering" for ever against an empty playlist — the handler
+    answers with a 49-byte stub when there is nothing to serve, which a player treats as "wait",
+    not "error".
+
+
     **Do not trust aiohttp's access log for the size of a segment.** Every segment request from
     the receiver logged as `200 276` while `curl -w '%{size_download}'` on the same URL got
     1.3 MB: the logger prints a small tail-ish length, not the body, for `FileResponse`. That

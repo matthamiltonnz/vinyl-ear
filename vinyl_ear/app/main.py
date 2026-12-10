@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.40"
+VERSION = "0.11.42"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3760,6 +3760,10 @@ class StreamEncoder:
 
 CAST_PORT = 8100
 CAST_IDLE_STOP_SECONDS = 90.0
+# If the playlist has not moved in this long while ffmpeg is alive, the pipeline is
+# wedged (lost stream, starved feeder) and has to be restarted: the process and the
+# server both still look healthy, but the receiver sees an empty playlist for ever.
+CAST_STALL_SECONDS = 20.0
 CAST_SEGMENTS = 6
 # How often the cover/stand-in frame is pushed into the image input. The
 # overlay needs a frame at least this often or the encoder stalls.
@@ -3811,7 +3815,12 @@ def cast_inputs(cfg: Config, mode: str) -> tuple[list[str], list[str]]:
     """ffmpeg inputs (camera, sleeve pipe, optional radio) and the map for them."""
     source = cfg.video_source or CAST_SOURCE_DEFAULT
     arguments = [
-        "-rtsp_transport", "tcp", "-i", source,
+        # No reconnect flags here: `-reconnect`, `-reconnect_streamed` and `-rw_timeout`
+        # are all "Option not found" for an rtsp input in this image, and ffmpeg exits
+        # at once if they are passed. A connection go2rtc drops therefore leaves ffmpeg
+        # alive with no camera, which is what the stall watchdog in cast_server is for.
+        "-rtsp_transport", "tcp",
+        "-i", source,
         "-f", "image2pipe", "-framerate", "5", "-i", "-",
     ]
     outputs: list[str] = []
@@ -4167,9 +4176,36 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
         CAST_PORT,
         CAST_PORT,
     )
+    playlist = CAST_DIR / "cast.m3u8"
+    stamp = None
+    changed_at = time.monotonic()
     while True:
-        await asyncio.sleep(10)
-        if cast.running and time.monotonic() - cast.last_request > CAST_IDLE_STOP_SECONDS:
+        await asyncio.sleep(5)
+        if not cast.running:
+            stamp, changed_at = None, time.monotonic()
+            continue
+        try:
+            current = playlist.stat().st_mtime
+        except OSError:
+            current = None
+        if current != stamp:
+            stamp, changed_at = current, time.monotonic()
+            continue
+        stalled = time.monotonic() - changed_at
+        if stalled >= CAST_STALL_SECONDS:
+            # ffmpeg is alive but has written nothing for a while: a dropped camera
+            # stream or a starved feeder looks exactly like this from the outside, and
+            # the receiver just waits. Start it again rather than leave it wedged.
+            log.warning(
+                "Cast picture wrote nothing for %ds (ffmpeg alive, playlist frozen) — restarting it",
+                int(stalled),
+            )
+            note(status, "cast picture stalled; restarted")
+            stamp, changed_at = None, time.monotonic()
+            await cast.stop()
+            await cast.start(force=True)
+            continue
+        if time.monotonic() - cast.last_request > CAST_IDLE_STOP_SECONDS:
             await cast.stop()
 
 
