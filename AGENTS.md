@@ -649,6 +649,19 @@ patch the storage file from those, do not hand-edit the JSON.
     answers with a 49-byte stub when there is nothing to serve, which a player treats as "wait",
     not "error".
 
+    Two things make the restart survivable, and both were learned the hard way. Segments are
+    numbered from **epoch** (`-hls_start_number_source epoch`), so a restarted playlist moves
+    MEDIA-SEQUENCE *forward* instead of rewinding to `cast0.ts` — a receiver that is already
+    playing then keeps following the playlist rather than waiting for a number that will not
+    come round again. And a receiver that has lost its place does **not** resume by itself (the
+    Chromecast here polled the new playlist every 2 s and fetched no segments for minutes), so
+    `VideoCast` remembers `(target, url, content type)` of the last cast it made and the
+    watchdog repeats that `play_media` after the restart: verified end to end — freeze ffmpeg,
+    warning at 20 s, restart, "Casting … to media_player.lounge_tv_cast" a moment later, and the
+    television pulling 22 segments in 45 s again. A cast made **outside** the add-on (the
+    Node-RED `media_player.play_media` node) cannot be repeated that way — the add-on never
+    learns its target — so that one needs the flow to fire again after a stall.
+
 
     **Do not trust aiohttp's access log for the size of a segment.** Every segment request from
     the receiver logged as `200 276` while `curl -w '%{size_download}'` on the same URL got

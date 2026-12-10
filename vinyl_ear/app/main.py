@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.42"
+VERSION = "0.11.43"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3480,6 +3480,8 @@ async def web_server(
             raise web.HTTPInternalServerError(text="could not start the cast picture")
         kind = "video/mp2t" if url.endswith(".ts") else "application/x-mpegurl"
         played = await play_cast(cfg, url, content_type=kind, target=target)
+        if played:
+            cast.last_cast = (target, url, kind)
         return web.json_response(
             {"cast": "playing" if played else "started", "url": url}
         )
@@ -3882,6 +3884,10 @@ class VideoCast:
         self.last_request = 0.0
         self.paused_until = 0.0
         self.mode = cfg.cast_mode
+        # (target, url, content type) of the last cast that was handed to a receiver, so a
+        # stall restart can ask it to start again: a receiver whose playlist restarted
+        # cannot resume by itself.
+        self.last_cast: tuple[str, str, str] | None = None
 
     @property
     def running(self) -> bool:
@@ -3930,7 +3936,11 @@ class VideoCast:
             # temp_file: a segment only appears under its real name once it is
             # complete, so a receiver that asks a moment early can never be
             # handed a half-written one.
+            # epoch numbering keeps MEDIA-SEQUENCE moving forward across a restart; with
+            # the default (0, 1, 2 …) a restarted playlist rewinds, and a receiver that is
+            # already playing waits for a segment number that will not come round again.
             "-hls_flags", "delete_segments+temp_file",
+            "-hls_start_number_source", "epoch",
             "-hls_segment_filename", str(CAST_DIR / "cast%d.ts"),
             str(CAST_DIR / "cast.m3u8"),
         ]
@@ -4204,6 +4214,11 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             stamp, changed_at = None, time.monotonic()
             await cast.stop()
             await cast.start(force=True)
+            if cast.last_cast is not None:
+                # A receiver cannot resume a playlist that restarted under it, so ask it
+                # to play again: this is what turned "buffering for ever" into a picture.
+                target, url, kind = cast.last_cast
+                await play_cast(cfg, url, content_type=kind, target=target)
             continue
         if time.monotonic() - cast.last_request > CAST_IDLE_STOP_SECONDS:
             await cast.stop()
