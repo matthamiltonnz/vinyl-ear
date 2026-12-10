@@ -62,8 +62,11 @@ card:
           # renders there, holding go2rtc's own still: public, no auth, and the frame
           # the Generic camera was created with. The ?t= stamp makes the browser refetch
           # whenever the card re-renders, and a template that uses now() is re-rendered
-          # once a minute. Live video here needs a current browser; on this television it
+          # once a minute. The image carries aspect-ratio:1/1 with object-fit:cover so the
+          # tile is square like the sleeve beside it and crops rather than letterboxing -
+          # in a horizontal-stack the taller square card otherwise left the 16:9 picture
+          # sitting in bars - and border-radius matches the artwork card's 10px. Live video here needs a current browser; on this television it
           # comes from a dashboard cast of the composite, not from this tile.
           content: >-
             <img src="http://192.168.234.3:1984/api/frame.jpeg?src=Turntable&t={{ now().timestamp() | int }}"
-            style="width: 100%; border-radius: 8px; display: block;">
+            style="display:block;width:100%;aspect-ratio:1/1;object-fit:cover;object-position:50% 50%;border-radius:10px">

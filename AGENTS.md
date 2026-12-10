@@ -749,6 +749,10 @@ patch the storage file from those, do not hand-edit the JSON.
     needs a current browser, and the TV's is Chrome 92 (`… Chrome/92.0.4515.0 … CrKey/1.56 …` in
     the add-on's own log). The live picture on the TV comes from the composite cast, which is
     the whole reason the composite exists.
+    The `<img>` also carries `aspect-ratio:1/1;object-fit:cover;border-radius:10px` so the tile
+    is square like the sleeve next to it and *crops* rather than letterboxes: in a
+    horizontal-stack the taller square card otherwise left the 16:9 picture sitting in bars.
+    `object-position:50% 50%` is the knob if the crop ever takes too much of the tonearm.
 
 
 
