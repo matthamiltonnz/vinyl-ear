@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.52"
+VERSION = "0.11.53"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3839,7 +3839,7 @@ CAST_EMBED_HTML = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-<video src="/cast.mp4" autoplay muted playsinline></video>
+<video src="{source}" autoplay muted playsinline></video>
 <script>
   // A pipeline restart ends the stream, and a frozen frame on a turntable is worse than a
   // short black moment: ask for a new stream rather than sit on the old one. The encoder is
@@ -3847,7 +3847,7 @@ CAST_EMBED_HTML = """<!DOCTYPE html>
   const video = document.querySelector("video");
   const restart = () => {
     setTimeout(() => {
-      video.src = "/cast.mp4?t=" + Date.now();
+      video.src = "{source}?t=" + Date.now();
       video.play().catch(() => {});
     }, 2000);
   };
@@ -3857,6 +3857,28 @@ CAST_EMBED_HTML = """<!DOCTYPE html>
 </body>
 </html>
 """
+CAST_RTC_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  /* go2rtc's own player inside a box of our shape. The frame is a 16:9 rectangle held at
+     the box's height and pulled out sideways, so the centre of the picture fills a square
+     tile instead of letterboxing in it. */
+  #frame { position: absolute; top: 0; height: 100%; width: 177.78%; left: -38.89%; border: 0; }
+</style>
+</head>
+<body>
+<div id="box" style="position: absolute; inset: 0; overflow: hidden;">
+  <iframe id="frame" src="{src}" allow="autoplay; fullscreen"></iframe>
+</div>
+</body>
+</html>
+"""
+
+
 
 
 def square_frame(frame: bytes) -> bytes:
@@ -4289,7 +4311,79 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
         playing the same fragmented MP4 the television plays, cropped by this page to fill
         whatever box the card gives it.
         """
-        return web.Response(text=CAST_EMBED_HTML, content_type="text/html")
+        if request.query.get("rtc"):
+            # go2rtc's own player, straight from the RTC app: no re-encode here at all and
+            # the lowest latency the network allows. The frame is held at the box's height
+            # and pulled out sideways so the picture fills a square tile.
+            source = cfg.video_source or CAST_SOURCE_DEFAULT
+            name = source.rstrip("/").rsplit("/", 1)[-1] or cfg.device_name
+            host = request.host.split(":")[0] if request.host else ""
+            page = CAST_RTC_HTML.replace(
+                "{src}", "http://%s:1984/stream.html?src=%s" % (host, name)
+            )
+            return web.Response(text=page, content_type="text/html")
+        if request.query.get("plain"):
+            # The camera on its own, without the composite's sleeve and track text: the
+            # panel already names the track above this tile, and a square crop of a 16:9
+            # frame cuts into text burned in at the bottom left.
+            return web.Response(
+                text=CAST_EMBED_HTML.replace("{source}", "/plain.mp4"),
+                content_type="text/html",
+            )
+        return web.Response(
+            text=CAST_EMBED_HTML.replace("{source}", "/cast.mp4"),
+            content_type="text/html",
+        )
+
+    async def plain_mp4(request: web.Request) -> web.StreamResponse:
+        """The camera on its own: no sleeve, no burned-in text, one input.
+
+        The panel's own cards name the artist and the album right above the tile, so the
+        composite's text is redundant there - and a square crop of a 16:9 frame cuts into
+        text that sits at the bottom left. Everything else is exactly /cast.mp4: fragmented
+        MP4, one ffmpeg per listener, started by the request.
+        """
+        if cast.paused_until > time.monotonic():
+            return web.Response(status=503, text="cast stopped from the page")
+        cast.touch()
+        source = cfg.video_source or CAST_SOURCE_DEFAULT
+        command = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-rtsp_transport", "tcp", "-i", source,
+            "-an",
+            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "15",
+            *cast_stream_tail("mp4"),
+        ]
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as err:
+            log.warning("Could not start the camera-only stream (%s)", err)
+            return web.Response(status=500, text="could not start the stream")
+        assert process.stdout is not None
+        response = web.StreamResponse(
+            headers={"Content-Type": "video/mp4", "Cache-Control": "no-store"},
+        )
+        await response.prepare(request)
+        log.info("Camera only (no overlay) streaming to %s", request.remote)
+        try:
+            while True:
+                chunk = await process.stdout.read(32768)
+                if not chunk:
+                    break
+                await response.write(chunk)
+                cast.touch()
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            process.kill()
+            await process.wait()
+        return response
+
 
 
     async def still(request: web.Request) -> web.StreamResponse:
@@ -4345,6 +4439,7 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
     app.router.add_get("/", info)
     app.router.add_get("/still.jpg", still)
     app.router.add_get("/embed", embed)
+    app.router.add_get("/plain.mp4", plain_mp4)
     app.router.add_get("/info", info)
     runner = web.AppRunner(app)
     await runner.setup()

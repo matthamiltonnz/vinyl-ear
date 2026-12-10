@@ -789,6 +789,15 @@ patch the storage file from those, do not hand-edit the JSON.
     own cards do not draw the artwork there); the only thing it needs is a client that renders an
     iframe. Verified in a browser on this LAN: `/embed` loads and its `<video>` pulls `/cast.mp4`
     (the request's referer is `http://<home-assistant>:8100/embed`).
+    `/embed` takes two query flags, and the panel tile uses the first.
+    `?rtc=1` frames **go2rtc's own player** (`stream.html?src=<device>`) with the frame held at
+    the box's height and pulled out sideways, so a 16:9 picture fills a square tile instead of
+    letterboxing, and the add-on does no encoding at all for that view. `?plain=1` is the
+    fallback: `/plain.mp4` is the same fragmented MP4 as `/cast.mp4` with a graph of one input
+    (no sleeve, no burned-in text), for a client where go2rtc's player will not run.
+    The composite's text belongs to a fullscreen cast, not to a panel tile: the card above the
+    tile already names the artist and album, and the square crop eats text drawn at the bottom
+    left ("the track name is cropped, and redundant"). So the tile is camera-only.
 
 
 
