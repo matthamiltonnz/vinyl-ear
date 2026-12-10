@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.43"
+VERSION = "0.11.47"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3766,7 +3766,12 @@ CAST_IDLE_STOP_SECONDS = 90.0
 # wedged (lost stream, starved feeder) and has to be restarted: the process and the
 # server both still look healthy, but the receiver sees an empty playlist for ever.
 CAST_STALL_SECONDS = 20.0
-CAST_SEGMENTS = 6
+# A receiver starts a couple of segments behind the live edge and pauses in bursts, so the
+# window has to be longer than its longest pause: at six segments a player that stopped for
+# a few seconds came back to a segment ffmpeg had already deleted, took a 404 and sat on
+# "buffering". Twenty was worse the other way — a 40 s backlog seems to upset the receiver
+# on this television — so twelve (about 24 s, roughly 17 MB of /dev/shm) is the compromise.
+CAST_SEGMENTS = 12
 # How often the cover/stand-in frame is pushed into the image input. The
 # overlay needs a frame at least this often or the encoder stalls.
 CAST_FEED_SECONDS = 0.2
@@ -4072,6 +4077,10 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
                 break
             await asyncio.sleep(0.1)
         if not target.exists():
+            log.info(
+                "Cast segment %s is gone (deleted out of the window); answering 404",
+                target.name,
+            )
             raise web.HTTPNotFound()
         return web.FileResponse(
             target,
@@ -4214,10 +4223,14 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             stamp, changed_at = None, time.monotonic()
             await cast.stop()
             await cast.start(force=True)
+            targets: list[tuple[str, str]] = []
             if cast.last_cast is not None:
-                # A receiver cannot resume a playlist that restarted under it, so ask it
-                # to play again: this is what turned "buffering for ever" into a picture.
                 target, url, kind = cast.last_cast
+                targets.append((target, url))
+            else:
+                targets = await casting_targets()
+            for target, url in targets:
+                kind = "video/mp2t" if url.endswith(".ts") else "application/x-mpegurl"
                 await play_cast(cfg, url, content_type=kind, target=target)
             continue
         if time.monotonic() - cast.last_request > CAST_IDLE_STOP_SECONDS:
@@ -4314,6 +4327,40 @@ def pick_cast_targets(
             for stem in cast_stems
         )
     ]
+
+
+async def casting_targets() -> list[tuple[str, str]]:
+    """Home Assistant's players that are showing this add-on's own picture.
+
+    A cast made outside the add-on (the Node-RED ``media_player.play_media`` node) is not
+    something the add-on ever hears about, but Home Assistant remembers it on the entity:
+    ``media_content_id`` is the playlist URL that was handed over. Matching that is how a
+    stall restart finds the receiver it has to nudge, whatever started it.
+    """
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        return []
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                "http://supervisor/core/api/states",
+                headers={"Authorization": "Bearer %s" % token},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as response:
+                if response.status != 200:
+                    return []
+                states = await response.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        return []
+    found: list[tuple[str, str]] = []
+    for state in states if isinstance(states, list) else []:
+        entity = str(state.get("entity_id") or "")
+        if not entity.startswith("media_player."):
+            continue
+        content = str((state.get("attributes") or {}).get("media_content_id") or "")
+        if ":%d/" % CAST_PORT in content:
+            found.append((entity, content))
+    return found
 
 
 async def play_cast(

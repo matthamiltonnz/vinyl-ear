@@ -662,6 +662,28 @@ patch the storage file from those, do not hand-edit the JSON.
     Node-RED `media_player.play_media` node) cannot be repeated that way — the add-on never
     learns its target — so that one needs the flow to fire again after a stall.
 
+    **The receiver plays 18-28 s of a sliding live playlist and then stops.** Measured repeatedly on
+    the lounge TV (a `CrKey` Default Media Receiver whose browser says Chrome 92): it fetches a
+    burst of segments, `media_position` climbs to about 18 s, then it polls `cast.m3u8` every 2 s
+    for ever and asks for no more segments, while the state stays `buffering`. The stream is not
+    at fault — the same playlist plays 60 s clean through `ffmpeg -i http://127.0.0.1:8100/cast.m3u8
+    -t 60 -f null -` with no warnings, every segment is complete, `EXTINF` is a clean 2.000000,
+    `TARGETDURATION:2`, and ffmpeg writes exactly one segment every 2 s. Nor is it bandwidth: the
+    bursts arrive at tens of Mbit/s. What fits the evidence is that this HLS client does not
+    handle a playlist whose window *slides* (segments leaving the front as new ones arrive), and
+    treats it as the end of the media. Everything tried around it failed: a 20-segment window
+    (worse), 720p at 3 Mbit/s with 1 s segments (never got past 2 s), an audio track in the
+    composite (`mode: both` — position never moved), `camera.play_stream` (Home Assistant's own
+    HLS answered 404 and the cast integration refused the signed URL as being "from internal_url").
+    A `/cast.ts` single-TS fallback is dropped by the same receiver after about 1.2 MB. The next
+    thing to try is **progressive fragmented MP4** (`-movflags
+    empty_moov+default_base_moof+frag_keyframe`, `-f mp4`, served chunked through the same
+    `StreamBuffer` fan-out the radio uses): a growing MP4 is the one shape the Default Media
+    Receiver has always coped with, and it needs no playlist at all. Until then, the picture on
+    this television comes from casting the *dashboard*, which works — with the camera tile as the
+    markdown still described below.
+
+
 
     **Do not trust aiohttp's access log for the size of a segment.** Every segment request from
     the receiver logged as `200 276` while `curl -w '%{size_download}'` on the same URL got

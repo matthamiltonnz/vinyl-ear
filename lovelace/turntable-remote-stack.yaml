@@ -53,14 +53,17 @@ card:
               ha-card { display: none !important; }
               {%- endif %}
         - type: markdown
-          # Not a camera card. Neither custom:webrtc-camera nor the stock camera card
-          # renders on the client this panel is read on - both show Home Assistant's
-          # blank "Configuration error" - while markdown provably does, because the
-          # sleeve card beside it is markdown. The picture is the Generic camera's own
-          # still, fetched with the browser's session cookie; the ?t= stamp makes it
-          # refetch whenever the card re-renders, and a template that uses now() makes
-          # Home Assistant re-render it once a minute. Live video in this panel needs a
-          # current browser; on a Cast receiver it comes from the add-on's composite.
+          # Not a camera card, and not /api/camera_proxy either. Neither
+          # custom:webrtc-camera nor the stock camera card renders on the client this
+          # panel is read on (both show Home Assistant's blank "Configuration error"),
+          # and the camera proxy needs a session that a Cast receiver does not have -
+          # it painted a broken-image icon where the sleeve beside it (a public
+          # /local/... path) loaded fine. So the tile is markdown, which provably
+          # renders there, holding go2rtc's own still: public, no auth, and the frame
+          # the Generic camera was created with. The ?t= stamp makes the browser refetch
+          # whenever the card re-renders, and a template that uses now() is re-rendered
+          # once a minute. Live video here needs a current browser; on this television it
+          # comes from a dashboard cast of the composite, not from this tile.
           content: >-
-            <img src="/api/camera_proxy/camera.turntable?t={{ now().timestamp() | int }}"
+            <img src="http://192.168.234.3:1984/api/frame.jpeg?src=Turntable&t={{ now().timestamp() | int }}"
             style="width: 100%; border-radius: 8px; display: block;">
