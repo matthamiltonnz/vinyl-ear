@@ -781,14 +781,15 @@ patch the storage file from those, do not hand-edit the JSON.
     card ever renders as a blank box on that client, the square `/still.jpg` markdown tile
     is the fallback.
 
-    There is also a **`Turntable` panel view** (`type: panel`, one iframe on `/embed`, mirrored in
+    There is also a **`Turntable` panel view** (`type: panel`, one markdown card, mirrored in
     `lovelace/turntable-panel-view.yaml`). Casting a *view* (`cast.show_lovelace_view`, view_path
-    `turntable`) puts the composite on the television with no media UI at all — no progress bar,
-    no timer — and the sleeve and track text are in the picture because the add-on burns them in.
-    That is the answer to two complaints at once (the receiver's overlay, and a dashboard whose
-    own cards do not draw the artwork there); the only thing it needs is a client that renders an
-    iframe. Verified in a browser on this LAN: `/embed` loads and its `<video>` pulls `/cast.mp4`
-    (the request's referer is `http://<home-assistant>:8100/embed`).
+    `turntable`) puts what is playing on the television with no media UI at all - no progress
+    bar, no timer, no title pill. It is **text only**: artist - title on one line, album · year
+    under it, centred, and nothing when nothing is known. The artwork card is deliberately not
+    part of it (a sleeve that does not load is worse than none) and neither is the composite
+    video: on this television the picture buffers and lags enough to be unwatchable, and a
+    text block that renders correctly beats a video that does not. The Lounge Remote view keeps
+    the live camera tile for phones and browsers.
     `/embed` takes two query flags, and the panel tile uses the first.
     `?rtc=1` frames **go2rtc's own player** (`stream.html?src=<device>`) with the frame held at
     the box's height and pulled out sideways, so a 16:9 picture fills a square tile instead of
