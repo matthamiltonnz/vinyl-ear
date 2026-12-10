@@ -160,13 +160,22 @@ A Cast receiver draws text and video and nothing else: a sleeve sent to it as an
 `<img>`, as a CSS `background-image` or through `card_mod` never appears, however the
 dashboard is written. The cover therefore has to travel inside the frames, which is
 what **Cast picture** is for: the add-on pulls the camera from go2rtc, draws the two
-text lines above the sleeve and serves the result as HLS on port **8100**:
+text lines above the sleeve and serves the result on port **8100**, in the one
+container a Cast receiver will actually play:
 
 ```
-http://<home-assistant>:8100/cast.m3u8
+http://<home-assistant>:8100/cast.mp4
 ```
 
-Nothing is encoded until something asks for the playlist, and the encoder stops again
+It is fragmented MP4 - a stream that just keeps growing - because that is the shape a
+Default Media Receiver handles; a *sliding live* HLS playlist stops it dead after twenty
+odd seconds. `/cast.m3u8` is kept for players that ask for a playlist and `/cast.ts` (a
+single transport stream) for VLC. Around them: `/plain.mp4` is the camera alone (no
+sleeve, no text), `/still.jpg` is a square still, and `/embed` is a bare page for a
+dashboard iframe - `/embed?rtc=1` frames go2rtc's own player instead, `/embed?plain=1`
+plays `/plain.mp4`.
+
+Nothing is encoded until something asks for the stream, and the encoder stops again
 ninety seconds after the last request, so an idle add-on costs nothing. The sleeve is
 fed to ffmpeg as a live image input, so a new cover appears within a fraction of a
 second of Shazam naming a track - the stream is never restarted and the TV never
@@ -192,9 +201,24 @@ service: media_player.play_media
 target:
   entity_id: media_player.lounge_tv_cast
 data:
-  media_content_id: http://home-assistant.local:8100/cast.m3u8
-  media_content_type: video
+  media_content_id: http://home-assistant.local:8100/cast.mp4
+  media_content_type: video/mp4
 ```
+
+**When the picture buffers**, cast the `Turntable` Lovelace view instead. It is text only -
+artist and title on one line, album and year under it, and nothing at all when nothing is
+known - so there is no media UI to draw over it and nothing to buffer. Note that
+`cast.show_lovelace_view` has no *target*: the player goes in `data`, which is why there is no
+Target field for it in the automation editor.
+
+```yaml
+service: cast.show_lovelace_view
+data:
+  entity_id: media_player.lounge_tv_cast
+  dashboard_path: lovelace
+  view_path: turntable
+```
+
 
 **Camera source** is where the picture comes from; empty means go2rtc's
 `rtsp://172.30.32.1:8554/Turntable`. Expect about one core of the add-on's CPU while a

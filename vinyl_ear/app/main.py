@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.53"
+VERSION = "0.11.54"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -208,7 +208,7 @@ class Config:
     stream_enabled: bool = False
     stream_bitrate: int = 128
     stream_format: str = "mp3"
-    # The cast picture: camera + sleeve + text as one HLS stream a TV can play.
+    # The cast picture: camera + sleeve + text as one fragmented MP4 a TV can play.
     cast_enabled: bool = False
     cast_mode: str = "video"
     video_source: str = ""
