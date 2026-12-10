@@ -52,9 +52,15 @@ card:
               {%- if not state_attr('sensor.vinyl_ear_turntable_now_playing', 'artwork') %}
               ha-card { display: none !important; }
               {%- endif %}
-        - type: custom:webrtc-camera
-          url: Turntable
-          style: "video { object-fit: cover; }"
+        - type: camera
+          # A stock camera card, not custom:webrtc-camera: that custom card stopped
+          # rendering ("Configuration error") on Home Assistant 2026.12, and a Cast
+          # receiver cannot paint one either. The entity is a Generic camera created in
+          # the UI pointing at go2rtc (rtsp://127.0.0.1:8554/<device_name> for the live
+          # stream, /api/frame.jpeg?src=<device_name> for the still), so nothing here is
+          # installation specific.
+          entity: camera.turntable
+          camera_view: live
           card_mod:
             style: |
               ha-card {

@@ -443,6 +443,23 @@ patch the storage file from those, do not hand-edit the JSON.
     rectangle. A sleeve image cannot be overlaid the same way — ffmpeg reads the image once, so it
     would need the producer restarted per cover, which stalls the cast.
 
+    **Every number above belongs to the camera that was in the cupboard then. It was replaced on
+    2026-12-10 by a generic 1080p UVC module (`0bda:58b0`, "OnLan-CS30"; MJPG 1080p30 only, no
+    `gain` control, `exposure_time_absolute` min 50 = 5 ms) and the whole chain was re-checked.**
+    Both `lenscorrection` and `colorchannelmixer` came out of the `h264` template: they were
+    tuned to the dead lens, and a negative `k1` is not neutral — it leaves the centre 1:1 and
+    zooms the edges about 1.5x, so the old template was quietly a crop, which is why the record
+    used to fill the frame and now the turntable does. `rr=1.08` had the same problem in colour:
+    the new camera's white plinth measures neutral (means 155/158/157, 166/166/166) and the old
+    mixer would have pushed it 8 % red. The quickest way to see what a lens correction was
+    doing is to apply the old one offline to a fresh frame — it reproduced the old picture
+    exactly. What the new camera *did* need was `gamma`: at its default 200 the vinyl went grey
+    and the label print (darkest 10 % of the label at luma 210) disappeared, at the minimum 100
+    it is 143 and the grooves read, so `gamma=100` is what is set. Exposure is already at its
+    floor, so the lit plinth and the label paper clip about 21 % of the frame at any setting —
+    that is the 470 lm lamp, not a control. `hflip,vflip` stayed, and the `FINO` badge reading
+    upright on the frame is how that was checked.
+
 
 24. **An unplugged line input is not silence, it is DC — and the gate believes it.** With the
     Behringer UCA202 selected but nothing feeding it, `parec` returned 3 s of s16le whose left
@@ -574,6 +591,99 @@ patch the storage file from those, do not hand-edit the JSON.
     **BusyBox**, which has no `-w`, so "watch it as you plug it in" means polling `sudo dmesg | grep
     'usb [12]-' | tail` — a `dmesg -w` in the background writes nothing but its own usage error,
     which reads exactly like a port that saw no event at all.
+
+    **The Cast button answered 500 and the TV was never actually asked to play (0.11.32).** A
+    `NameError: name 'source' is not defined` in `VideoCast.start()` — the log line kept a
+    variable that only exists inside `cast_inputs()` — raised out of the handler, so aiohttp
+    returned its "500 Internal Server Error / Server got itself in trouble" body and
+    `play_cast()` never ran. The page showed the pipeline as running and "sending video" the
+    whole time, because the *composite* was fine; only the hand-off to Home Assistant was dead.
+    `pyflakes` on the file finds this class of bug in a second and nothing else — worth running
+    before every rebuild, since there are no tests:
+
+    ```bash
+    sudo docker exec -i app_local_vinyl_ear sh -c 'cat > /tmp/mut.py' < vinyl_ear/app/main.py
+    sudo docker exec app_local_vinyl_ear sh -c 'pip install -q pyflakes; python -m pyflakes /tmp/mut.py'
+    ```
+
+    Once it did run, **a bare `.ts` is fetched and dropped**: the receiver connected to
+    `/cast.ts`, took 1.2 MB (about eight seconds), hung up, and the log said "Cast picture
+    stream ended after 1.2 MB". Twice, consistently. Handing it `/cast.m3u8` instead works —
+    the receiver then polls the playlist every ~1.5 s and pulls segments for as long as you
+    leave it. So the page's `castUrls()` points `video` at the playlist (`api_cast` already
+    picks `application/x-mpegurl` from the suffix), and `/cast.ts` stays only as a single-TS
+    fallback for VLC.
+
+    The composite then had two ways to starve, both of which show up as a *healthy* process,
+    a live server and an empty `CAST_DIR`:
+
+    - **`start()` never created `CAST_DIR`.** `/dev/shm` is per container, so the first cast
+      after a rebuild ran with no directory: the `subprocess.run` that writes `blank.png`
+      failed silently, ffmpeg could not open `cast0.ts`, and `_feed` died on
+      `blank.read_bytes()` raising `FileNotFoundError` — inside its own `except OSError`
+      handler, so the task vanished without a word and never fed the encoder again. `start()`
+      now calls `ensure_blank()` (which makes the directory), and both feeders survive a
+      missing stand-in instead of dying (`feed_covers` for the per-listener ffmpeg had the
+      same shape).
+    - **An empty cover could stop the feed for ever.** `if data:` skipped the write when a
+      cover read came back empty, and because `wanted` had already been stored the loop never
+      tried again. Both feeders now always write, falling back to the transparent stand-in.
+
+    Segments are also written with `-hls_flags delete_segments+temp_file`, and `/cast{name}`
+    waits up to 3 s for a segment to be renamed into place, so a receiver that asks for the
+    next one a moment early is not handed a stub.
+
+    **Do not trust aiohttp's access log for the size of a segment.** Every segment request from
+    the receiver logged as `200 276` while `curl -w '%{size_download}'` on the same URL got
+    1.3 MB: the logger prints a small tail-ish length, not the body, for `FileResponse`. That
+    cost an hour of chasing a truncated-segment theory that was not there. Measure bytes with
+    curl, and confirm what is *in* the picture by pulling a segment and extracting a frame.
+
+28. **A "Configuration error" pill with no message is the frontend, not the backend — and
+    `custom:webrtc-camera` does not survive a Home Assistant upgrade.** After HA 2026.12.1 the
+    turntable tile rendered as HA's error card (an `ha-alert` reading only "Configuration
+    error"; recent frontends no longer print the exception text, so the message is only in the
+    browser console). Every server-side check passed: the go2rtc stream had a producer, the
+    API answered, `go2rtc.yaml` parsed with `streams: [Turntable]`, the integration was set up
+    and `/webrtc/webrtc-camera.js` was served as `application/javascript`, and the card's
+    stored config was the documented `{type: custom:webrtc-camera, url: Turntable, style: …}`.
+    The mismatch is the custom card: the WebRTC integration here is **v3.7.0**, and its card
+    throws under the 2026.12 frontend. The same upgrade removed the Cast integration's
+    `remote.*` entities, so the remote cards' `remote.lounge_chromecast_2` tap actions (16 of
+    them) point at an entity that no longer exists — harmless until tapped.
+
+    The fix is to stop using a custom card for the picture. In 2026.12 the **`generic` camera
+    platform is UI-only**: `camera: - platform: generic` in `configuration.yaml` fails with
+    *"The generic platform for the camera integration does not support platform setup, please
+    remove it from your config"*, and no entity appears. Create the entry through the config
+    flow instead — the supervisor token reaches core's REST API from inside the add-on:
+
+    ```python
+    POST /api/config/config_entries/flow  {"handler": "generic", "show_advanced_options": true}
+    POST /api/config/config_entries/flow/<flow_id>  {"stream_source": "rtsp://127.0.0.1:8554/Turntable",
+                                                     "still_image_url": "http://127.0.0.1:1984/api/frame.jpeg?src=Turntable",
+                                                     "advanced": {"framerate": 30, "verify_ssl": False}}
+    POST /api/config/config_entries/flow/<flow_id>  {"confirmed_ok": true}
+    ```
+
+    Two traps. The flow offers **no name field**, so the entry (and therefore the entity) is
+    named after the URL host — `camera.127_0_0_1`. There is **no REST endpoint for the entity
+    registry** (`/api/config/entity_registry/...` 404s and the update verb 405s) and the
+    supervisor token cannot open the frontend websocket, so renaming means editing
+    `core.entity_registry` and the entry title in `core.config_entries` **with Home Assistant
+    stopped** — and the integration rewrites `original_name` from the entry on every setup, so
+    a rename has to be `name` on the entity, not `original_name`. Then the tile is a stock
+    card, which also renders on a Cast receiver and on old browsers:
+
+    ```yaml
+    type: camera
+    entity: camera.turntable
+    camera_view: live      # CameraEntityFeature.STREAM; still comes from go2rtc's frame.jpeg
+    ```
+
+    Verify without a browser: `GET /api/camera_proxy/camera.turntable` through
+    `http://supervisor/core/api` must answer `200 image/jpeg` with real bytes, and
+    `supported_features` must include 2.
 
 
 ## Ripping
@@ -719,7 +829,13 @@ measured floor, last lookup time and answer, the published track, the rip snapsh
 publishes to `.../rip` into `status["rip"]`, so the page agrees with Home Assistant by
 construction. The page polls `/api/status` once a second. `POST /api/rip` with
 `{"action":"start"|"stop"|"gain"}` puts `ON`/`OFF`/`GAIN` on **the same `commands` queue the
-MQTT switch uses**, so there is one worker and one code path. `PATCH /api/settings` changes
+MQTT switch uses**, so there is one worker and one code path. The **Casting** panel's
+`sending` dropdown picks `video`, `video + audio` or `audio only` and posts it as `mode` to
+`POST /api/cast` (the server has accepted `mode` from `CAST_MODES` all along; the page simply
+stopped offering it and always sent video). The two audio options are disabled when
+`stream_enabled` is off, the dropdown starts from `cast.mode_now` (what the pipeline is
+actually doing) and then keeps whatever the user picked, and an `audio` cast sets
+`cast.mode` so the published state matches. `PATCH /api/settings` changes
 the rip settings (validated in `check_rip_settings()`, applied by `apply_rip_settings()` — see
 *Where the rip settings live*), and both `/api/status` and the answer carry the settings so the
 form can be filled from the same poll. Recordings are served by *name* only

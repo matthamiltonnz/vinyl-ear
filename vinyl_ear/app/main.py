@@ -56,7 +56,7 @@ RIP_SETTING_FIELDS = (
     "rip_auto_stop_seconds",
     "rip_split",
 )
-VERSION = "0.11.32"
+VERSION = "0.11.38"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -2657,7 +2657,12 @@ INDEX_HTML = (
   </section>
   <section>
     <h2>Casting</h2>
-    <div class="row"><span>sending</span><span id="castMode">video</span></div>
+    <div class="row"><span>sending</span>
+      <select id="castMode" title="what the TV receives">
+        <option value="video">video</option>
+        <option value="both">video + audio</option>
+        <option value="audio">audio only</option>
+      </select></div>
     <div class="row"><span>pipeline</span><span id="castState">off</span></div>
     <p class="buttons">
       <label class="muted" for="castTarget">device</label>
@@ -3048,13 +3053,19 @@ $("listenButton").onclick = async () => {
 let castPort = 8100;
 let audioPort = 8098;
 let castUrlText = "";
+// What the user picked in the "sending" dropdown. Null means "follow the server" until
+// they touch it, so the page shows the configured mode on first load but never overwrites
+// a choice that has not been cast yet.
+let castModeChoice = null;
 let castTargets = null;
 let lastStatus = {};
 
 function castUrls() {
   return {
-    video: `http://${location.hostname}:${castPort}/cast.ts`,
-    playlist: `http://${location.hostname}:${castPort}/cast.m3u8`,
+    // The playlist, not /cast.ts: a Cast receiver fetches a bare MPEG-TS, plays
+    // nothing and hangs up after about eight seconds (measured on this box),
+    // while it plays live HLS happily.
+    video: `http://${location.hostname}:${castPort}/cast.m3u8`,
     audio: `http://${location.hostname}:${audioPort}/stream.mp3`,
   };
 }
@@ -3096,15 +3107,22 @@ function renderCast(status) {
   castPort = cast.port || castPort;
   audioPort = cast.port_audio || audioPort;
   const enabled = !!cast.enabled;
-  const mode = cast.mode || "video";
+  const mode = cast.mode_now || cast.mode || "video";
+  const pick = $("castMode");
+  const withAudio = !!cast.stream_enabled;
+  if (castModeChoice === null) castModeChoice = mode;
+  if (!withAudio) castModeChoice = "video";
   const urls = castUrls();
   $("castState").textContent = enabled ? (cast.running ? "running" : "armed") : "off";
-  castUrlText = enabled ? (mode === "audio" ? urls.audio : urls.video) : "";
+  castUrlText = enabled ? (castModeChoice === "audio" ? urls.audio : urls.video) : "";
   $("castUrl").textContent = castUrlText || "not available";
   $("castCopy").disabled = !castUrlText;
   $("castStart").disabled = !enabled;
   $("castStop").disabled = !cast.running;
-  $("castMode").textContent = mode;
+  for (const option of pick.options) {
+    option.disabled = option.value !== "video" && !withAudio;
+  }
+  pick.value = castModeChoice;
   if (castTargets === null) loadCastTargets("");
 }
 
@@ -3113,6 +3131,7 @@ async function castAction(action) {
   if (action === "start") {
     const urls = castUrls();
     body.target = $("castTarget").value;
+    body.mode = castModeChoice || $("castMode").value || "video";
     body.url = urls.video;
     body.audio_url = urls.audio;
     body.thumb = castThumb();
@@ -3133,6 +3152,10 @@ async function castAction(action) {
   }
 }
 
+$("castMode").onchange = (event) => {
+  castModeChoice = event.target.value;
+  renderCast(lastStatus);
+};
 $("castStart").onclick = () => castAction("start");
 $("castStop").onclick = () => castAction("stop");
 $("castCopy").onclick = async () => {
@@ -3391,6 +3414,7 @@ async def web_server(
         if mode == "audio":
             # The audio cast is the radio itself. A Cast receiver draws the sleeve from the
             # metadata sent with the media, which is the only cover art it will show.
+            cast.mode = mode
             audio_url = str(body.get("audio_url") or "")
             if not audio_url:
                 raise web.HTTPBadRequest(text="audio_url is required")
@@ -3692,6 +3716,13 @@ class StreamEncoder:
 CAST_PORT = 8100
 CAST_IDLE_STOP_SECONDS = 90.0
 CAST_SEGMENTS = 6
+# How often the cover/stand-in frame is pushed into the image input. The
+# overlay needs a frame at least this often or the encoder stalls.
+CAST_FEED_SECONDS = 0.2
+# How long a segment request waits for a just-created segment to be finished.
+CAST_SEGMENT_WAIT_TENTHS = 30
+# go2rtc's "Turntable" stream, reached over the add-on network's gateway.
+CAST_SOURCE_DEFAULT = "rtsp://172.30.32.1:8554/Turntable"
 CAST_DIR = Path("/dev/shm/vinyl-ear-cast")
 CAST_FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 CAST_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -3733,7 +3764,7 @@ def cast_graph(cfg: Config) -> str:
 
 def cast_inputs(cfg: Config, mode: str) -> tuple[list[str], list[str]]:
     """ffmpeg inputs (camera, sleeve pipe, optional radio) and the map for them."""
-    source = cfg.video_source or "rtsp://172.30.32.1:8554/Turntable"
+    source = cfg.video_source or CAST_SOURCE_DEFAULT
     arguments = [
         "-rtsp_transport", "tcp", "-i", source,
         "-f", "image2pipe", "-framerate", "5", "-i", "-",
@@ -3756,14 +3787,27 @@ async def feed_covers(sink: Any, blank: Path) -> None:
             wanted = CURRENT_ART.get("path", "")
             if wanted != path:
                 try:
-                    data = Path(wanted).read_bytes() if wanted else blank.read_bytes()
+                    data = Path(wanted).read_bytes() if wanted else b""
                 except OSError:
-                    data = blank.read_bytes()
+                    data = b""
                 path = wanted
-            if data:
-                sink.write(data)
-                await sink.drain()
-            await asyncio.sleep(0.2)
+            if not data:
+                # Never leave the pipe empty. A cover that is missing, empty or
+                # still being written used to leave `data` empty and, because
+                # `wanted` had already been stored, the loop then never wrote
+                # again: ffmpeg sat waiting on this input for ever (seen live as
+                # rchar frozen, no segment, no playlist) while the process and
+                # the server both looked healthy.
+                try:
+                    data = blank.read_bytes()
+                except OSError:
+                    # The stand-in is missing (a fresh /dev/shm): wait for
+                    # start()/live_ts() to write it instead of dying here.
+                    await asyncio.sleep(CAST_FEED_SECONDS)
+                    continue
+            sink.write(data)
+            await sink.drain()
+            await asyncio.sleep(CAST_FEED_SECONDS)
     except (BrokenPipeError, ConnectionResetError, RuntimeError):
         pass
 
@@ -3805,19 +3849,12 @@ class VideoCast:
                 stale.unlink()
             except OSError:
                 pass
-        # A transparent 120x120 frame stands in when nothing is named, so the image input
-        # never runs dry and the overlay keeps producing frames.
-        blank = CAST_DIR / "blank.png"
-        subprocess.run(
-            [
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-f", "lavfi", "-i", "color=c=black:s=168x168",
-                "-vf", "format=rgba,geq=r=0:g=0:b=0:a=0",
-                "-frames:v", "1", str(blank),
-            ],
-            capture_output=True,
-        )
-        with_audio = self.mode == "both" and self.cfg.stream_enabled
+        # A transparent 168x168 frame stands in when nothing is named, so the image
+        # input never runs dry and the overlay keeps producing frames. ensure_blank()
+        # also creates CAST_DIR: without that the first cast after a container restart
+        # ran with no directory at all, ffmpeg wrote no segment, and the feeder died on
+        # the missing blank.png (which is why nothing ever reached the TV).
+        blank = await asyncio.to_thread(ensure_blank)
         audio_inputs, audio_outputs = cast_inputs(self.cfg, self.mode)
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error",
@@ -3826,7 +3863,10 @@ class VideoCast:
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
             "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "30",
             "-f", "hls", "-hls_time", "2", "-hls_list_size", str(CAST_SEGMENTS),
-            "-hls_flags", "delete_segments",
+            # temp_file: a segment only appears under its real name once it is
+            # complete, so a receiver that asks a moment early can never be
+            # handed a half-written one.
+            "-hls_flags", "delete_segments+temp_file",
             "-hls_segment_filename", str(CAST_DIR / "cast%d.ts"),
             str(CAST_DIR / "cast.m3u8"),
         ]
@@ -3843,7 +3883,11 @@ class VideoCast:
             return False
         self.feeder = asyncio.create_task(self._feed(blank))
         self.touch()
-        log.info("Cast picture started from %s on port %d", source, CAST_PORT)
+        log.info(
+            "Cast picture started from %s on port %d",
+            self.cfg.video_source or CAST_SOURCE_DEFAULT,
+            CAST_PORT,
+        )
         return True
 
     async def _feed(self, blank: Path) -> None:
@@ -3857,16 +3901,28 @@ class VideoCast:
                 wanted = CURRENT_ART.get("path", "")
                 if wanted != path:
                     try:
-                        data = Path(wanted).read_bytes() if wanted else blank.read_bytes()
+                        data = Path(wanted).read_bytes() if wanted else b""
                     except OSError:
-                        data = blank.read_bytes()
+                        data = b""
                     path = wanted
-                if data:
-                    sink.write(data)
-                    await sink.drain()
-                await asyncio.sleep(0.2)
-        except (BrokenPipeError, ConnectionResetError):
+                if not data:
+                    # See feed_covers: an empty cover must still send the stand-in,
+                    # or the HLS encoder waits on this input for ever and never
+                    # writes a segment.
+                    try:
+                        data = blank.read_bytes()
+                    except OSError:
+                        await asyncio.sleep(CAST_FEED_SECONDS)
+                        continue
+                sink.write(data)
+                await sink.drain()
+                await asyncio.sleep(CAST_FEED_SECONDS)
+        except (BrokenPipeError, ConnectionResetError, RuntimeError):
             pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Cast picture feeder stopped")
 
     async def stop(self, pause: bool = False) -> None:
         if pause:
@@ -3931,9 +3987,18 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
 
     async def segment(request: web.Request) -> web.StreamResponse:
         target = CAST_DIR / ("cast" + request.match_info["name"])
+        cast.touch()
+        # -hls_flags temp_file means a segment is only renamed into place once it
+        # is complete, so a receiver that asks for the next one a moment early
+        # waits here for it rather than being handed a stub: a Chromecast asked
+        # for 24 segments in a row and every one of them came back as 276 bytes,
+        # which is a segment file that had just been created.
+        for _ in range(CAST_SEGMENT_WAIT_TENTHS):
+            if target.exists():
+                break
+            await asyncio.sleep(0.1)
         if not target.exists():
             raise web.HTTPNotFound()
-        cast.touch()
         return web.FileResponse(
             target,
             headers={"Content-Type": "video/mp2t", "Access-Control-Allow-Origin": "*"},
