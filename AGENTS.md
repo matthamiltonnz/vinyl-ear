@@ -896,6 +896,14 @@ patch the storage file from those, do not hand-edit the JSON.
     128 % with only the listener) and a picture that stutters. The composite is now started
     only when the URL is a playlist, and the page's pipeline row says `per player` for the
     per-listener case.
+    **Anything that casts on its own must name `/cast.mp4` with `media_content_type:
+    video/mp4`.** The Node-RED flow here still had `media_content_id:
+    http://<home-assistant>:8100/cast.m3u8`, `media_content_type: application/x-mpegurl`, and
+    that is the transport this receiver plays three seconds of and then sits on (`playing`,
+    `media_position` frozen at 3.3 s for as long as you watch it) — while the identical
+    `/cast.mp4` plays. A `?q=720` belongs on the id with the type still `video/mp4`: the
+    add-on's own suffix test cannot help a `play_media` made outside it, so the type is the
+    caller's business.
     The other half of that evening: `/cast.mp4` is one ffmpeg per listener, and the handler
     only noticed a dead client when `response.write` raised, so a receiver that stopped reading
     (or an RTSP consumer go2rtc had dropped, which leaves ffmpeg in `nanosleep` for ever) pinned
