@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.62"
+VERSION = "0.11.63"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -154,6 +154,13 @@ STREAM_IDLE_STOP_SECONDS = 15.0
 # fires on a pipeline that is alive and producing nothing - which is otherwise invisible:
 # the server still answers, `running` is still true, and every listener just waits.
 STREAM_STALL_SECONDS = 6.0
+# How long a listener may go without a single byte before it is treated as gone. A browser tab
+# that is closed is only noticed on the next write, and a stream that produces nothing never
+# writes, so without this a dead handler stays counted for ever.
+STREAM_QUIET_DROP_SECONDS = 30.0
+# How long a listener waits for audio before coming back round to check on its connection.
+# It must be shorter than the quiet drop above, or the check never happens.
+STREAM_LISTENER_WAIT_SECONDS = 5.0
 # FLAC compression level for the lossless stream: 5 is a good CPU/size balance at 44.1 kHz.
 STREAM_FLAC_LEVEL = 5
 # The web UI is served on this port and reached through Home Assistant ingress (see
@@ -3689,7 +3696,8 @@ class StreamEncoder:
         self.cfg = cfg
         self.channels = channels
         self.audio = StreamBuffer()
-        self.clients = 0
+        self.listeners: set[int] = set()
+        self._listener_seq = 0
         self.dropped = 0
         self.idle_since: float | None = time.monotonic()
         self.process: asyncio.subprocess.Process | None = None
@@ -3701,6 +3709,26 @@ class StreamEncoder:
     @property
     def running(self) -> bool:
         return self.process is not None and self.process.returncode is None
+
+    @property
+    def clients(self) -> int:
+        """How many listeners are attached right now.
+
+        This counts *tokens*, not an arithmetic total. A handler that exits twice, or one
+        that is still waiting for audio on a socket its client abandoned, must never leave the
+        panel claiming more listeners than were ever opened — seven with one tab open is what
+        that looked like, and it also kept the encoder alive for ever because the reaper only
+        stops it at zero.
+        """
+        return len(self.listeners)
+
+    def add_listener(self) -> int:
+        self._listener_seq += 1
+        self.listeners.add(self._listener_seq)
+        return self._listener_seq
+
+    def remove_listener(self, token: int) -> None:
+        self.listeners.discard(token)
 
     @property
     def format(self) -> str:
@@ -4900,10 +4928,11 @@ async def stream_server(
             )
         response = web.StreamResponse(headers=headers)
         await response.prepare(request)
-        encoder.clients += 1
+        token = encoder.add_listener()
         encoder.idle_since = None
         offset = encoder.audio.end  # join at the live edge
         sent = 0
+        last_data_at = time.monotonic()
         log.info("Stream listener joined (%d now)", encoder.clients)
         try:
             while True:
@@ -4916,11 +4945,22 @@ async def stream_server(
                     break
                 try:
                     offset, data = await asyncio.wait_for(
-                        encoder.audio.read(offset), timeout=20.0
+                        encoder.audio.read(offset), timeout=STREAM_LISTENER_WAIT_SECONDS
                     )
+                    last_data_at = time.monotonic()
                 except asyncio.TimeoutError:
                     if not encoder.running:
                         log.info("Stream encoder stopped; closing the listener")
+                        break
+                    if time.monotonic() - last_data_at >= STREAM_QUIET_DROP_SECONDS:
+                        # A client that closed its tab is only noticed on the next write, and a
+                        # stream that is producing nothing never writes: such a handler stays
+                        # counted for ever (which is how one tab came to read as seven) and keeps
+                        # the encoder from ever being reaped.
+                        log.info(
+                            "Dropping a stream listener that has had no audio for %ds",
+                            STREAM_QUIET_DROP_SECONDS,
+                        )
                         break
                     continue
                 if encoder.format != "mp3":
@@ -4940,9 +4980,8 @@ async def stream_server(
         except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
             pass
         finally:
-            encoder.clients -= 1
-            if encoder.clients <= 0:
-                encoder.clients = 0
+            encoder.remove_listener(token)
+            if encoder.clients == 0:
                 encoder.idle_since = time.monotonic()
             log.info("Stream listener left (%d now)", encoder.clients)
         return response

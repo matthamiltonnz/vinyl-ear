@@ -842,6 +842,16 @@ patch the storage file from those, do not hand-edit the JSON.
       with 1 listener(s) attached (ffmpeg alive, buffer frozen) — restarting it"), a new pid, and
       the *existing* listener resumed without reconnecting. Read `dropped` before blaming the
       client for a chirp: a seam is the only thing a listener hears that the capture never had.
+    - **Seven listeners with one tab open.** `clients` was an arithmetic total: the handler
+      added one after `prepare()` and subtracted one in its `finally`. A handler whose client
+      had closed its tab is only noticed on the *next write*, so a stream that is producing
+      nothing never noticed, never decremented — and because the reaper only stops the encoder
+      at zero, the leak also kept it alive. Every reload added one. 0.11.63 counts *tokens*
+      (`clients` is `len(self.listeners)`, added by `add_listener()` and discarded by
+      `remove_listener()`, so a double exit cannot drift), and a listener that has had no audio
+      for `STREAM_QUIET_DROP_SECONDS` (30 s) is closed, checked on a
+      `STREAM_LISTENER_WAIT_SECONDS` (5 s) read timeout. Proved in the add-on: three connections
+      open → 3, closed → 0, one abandoned without reading → 1, closed → 0.
     - **Cast Stop.** `cast.stop(pause=True)` turned the encoder off but never told the receiver,
       which keeps the media it was handed and goes back to the URL for ever — the television sat
       on "buffering" while the pipeline was already off, which is exactly what "the Stop button
