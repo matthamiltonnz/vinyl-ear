@@ -63,8 +63,10 @@ SETTING_FIELDS = (
     # it is a "what do you feel like watching" choice, not an installation detail: the
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
+    # The picture height a manual cast asks for (see CAST_QUALITIES).
+    "cast_quality",
 )
-VERSION = "0.11.63"
+VERSION = "0.11.69"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -226,6 +228,9 @@ class Config:
     # The cast picture: camera + sleeve + text as one fragmented MP4 a TV can play.
     cast_enabled: bool = False
     cast_mode: str = "video"
+    # What a manual cast asks the picture to be encoded at. 1080 is the full
+    # stream; 720 and 480 exist for a receiver on Wi-Fi (see CAST_PROFILES).
+    cast_quality: str = "1080"
     video_source: str = ""
     # "microphone" learns a noise floor; "line" trusts silence to be silence.
     input_type: str = "auto"
@@ -287,6 +292,7 @@ def web_settings(cfg: Config) -> dict[str, Any]:
 
 CAST_PLAY_MEDIA = 512  # media_player.SUPPORT_PLAY_MEDIA
 CAST_MODES = ("video", "both", "audio")
+CAST_QUALITIES = ("1080", "720", "480")
 CAST_PAUSE_SECONDS = 300.0
 CAST_ENTITY_REGISTRY = Path("/config/.storage/core.entity_registry")
 CAST_DEAD_STATES = ("unavailable", "unknown")
@@ -366,6 +372,11 @@ def check_settings(changes: dict[str, Any]) -> tuple[dict[str, Any], str]:
             text = str(value or "").strip().lower()
             if text not in CAST_MODES:
                 return {}, "what to cast must be one of %s" % ", ".join(CAST_MODES)
+            clean[name] = text
+        elif name == "cast_quality":
+            text = str(value or "").strip()
+            if text not in CAST_QUALITIES:
+                return {}, "the picture must be one of %s" % ", ".join(CAST_QUALITIES)
             clean[name] = text
     return clean, ""
 
@@ -2701,6 +2712,12 @@ INDEX_HTML = (
         <option value="both">video + audio</option>
         <option value="audio">audio only</option>
       </select></div>
+    <div class="row"><span>picture</span>
+      <select id="castQuality" title="how big a picture a manual cast sends">
+        <option value="1080">1080p</option>
+        <option value="720">720p (Wi-Fi)</option>
+        <option value="480">480p</option>
+      </select></div>
     <div class="row"><span>pipeline</span><span id="castState">off</span></div>
     <div class="row"><span>players now</span><span id="castPlayers">—</span></div>
     <p class="buttons">
@@ -3110,16 +3127,24 @@ let castUrlText = "";
 // they touch it, so the page shows the configured mode on first load but never overwrites
 // a choice that has not been cast yet.
 let castModeChoice = null;
+// What the user picked in the "picture" dropdown: the height a manual cast asks
+// for. Null means "not touched yet", so the page shows the saved setting first.
+let castQualityChoice = null;
 let castTargets = null;
 let lastStatus = {};
 
 function castUrls() {
+  // ?q= is the picture height the add-on encodes at (CAST_PROFILES): a Wi-Fi
+  // receiver cannot take the full 1080p stream, so only that cast asks for less.
+  const smaller = castQualityChoice && castQualityChoice !== "1080"
+    ? `?q=${castQualityChoice}`
+    : "";
   return {
     // Fragmented MP4, not the HLS playlist: the receiver on this television plays
     // 18-28 s of a sliding live playlist and then sits on "buffering" for ever, while
     // a stream that just keeps growing plays on. /cast.ts (bare MPEG-TS) is dropped
     // after about 1.2 MB, and /cast.m3u8 remains for players that want a playlist.
-    video: `http://${location.hostname}:${castPort}/cast.mp4`,
+    video: `http://${location.hostname}:${castPort}/cast.mp4${smaller}`,
     audio: `http://${location.hostname}:${audioPort}/stream.mp3`,
   };
 }
@@ -3166,6 +3191,11 @@ function renderCast(status) {
   const withAudio = !!cast.stream_enabled;
   if (castModeChoice === null) castModeChoice = mode;
   if (!withAudio) castModeChoice = "video";
+  const size = $("castQuality");
+  if (castQualityChoice === null) {
+    castQualityChoice = (status.settings && status.settings.cast_quality) || "1080";
+  }
+  size.value = castQualityChoice;
   const urls = castUrls();
   $("castState").textContent = enabled ? (cast.running ? "running" : "armed") : "off";
   const live = cast.targets || [];
@@ -3239,6 +3269,26 @@ $("castMode").onchange = async (event) => {
       : (payload.error || "could not save what to cast");
   } catch (err) {
     $("castHint").textContent = "could not save what to cast";
+  }
+  refresh();
+};
+$("castQuality").onchange = async (event) => {
+  castQualityChoice = event.target.value;
+  renderCast(lastStatus);
+  // Same setting, same place: the page, the next manual cast and the repeat
+  // after a stall all use what is saved here.
+  try {
+    const response = await fetch("api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cast_quality: castQualityChoice }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    $("castHint").textContent = response.ok
+      ? `a manual cast will send ${castQualityChoice}p`
+      : (payload.error || "could not save the picture size");
+  } catch (err) {
+    $("castHint").textContent = "could not save the picture size";
   }
   refresh();
 };
@@ -3876,7 +3926,17 @@ CAST_IDLE_STOP_SECONDS = 90.0
 # If the playlist has not moved in this long while ffmpeg is alive, the pipeline is
 # wedged (lost stream, starved feeder) and has to be restarted: the process and the
 # server both still look healthy, but the receiver sees an empty playlist for ever.
-CAST_STALL_SECONDS = 20.0
+# A segment lands every 2 s, so a freeze shows up within a couple of polls - and the
+# one that happens here is go2rtc re-creating its producer when another consumer (the
+# dashboard tile's go2rtc player) asks for a different format, which kills this
+# ffmpeg's rtsp feed for good. That freeze is what a television shows as "buffering",
+# so its cost is this window plus ffmpeg's ~3 s start, and 20 s was far too long.
+CAST_STALL_SECONDS = 5.0
+# A pipeline that has just been spawned has not written a segment yet, and that is
+# not a stall: RTSP connect, a keyframe and the first 2 s segment take about 5-7 s
+# here, and up to 18 s while go2rtc is starting its own producer, so this only
+# covers a fresh pipeline - a freeze in a running one is still caught in 5 s.
+CAST_START_GRACE_SECONDS = 25.0
 # How often the add-on asks Home Assistant which players are on one of its URLs. The page
 # polls every second, and a cast can be made by something else entirely (the Node-RED flow),
 # so the answer is read from HA's own state rather than remembered here.
@@ -3897,6 +3957,24 @@ CAST_SOURCE_DEFAULT = "rtsp://172.30.32.1:8554/Turntable"
 CAST_DIR = Path("/dev/shm/vinyl-ear-cast")
 CAST_FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 CAST_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+# How long one listener's encoder may produce nothing before it is dropped. The
+# picture is live, so bytes arrive all the time; a ten second gap is either a
+# receiver that stopped reading or an RTSP consumer go2rtc has dropped, and
+# neither ever recovers by itself (ffmpeg cannot reconnect an rtsp input), so
+# the process is killed rather than left holding a core for ever.
+CAST_LISTENER_STALL_SECONDS = 10
+# What one listener's video is encoded at, chosen by the optional ?q= height on
+# the stream URL. 1080 is the full picture and what every existing caller gets:
+# measured at ~6.6 Mbit/s, which a wired receiver takes and a Wi-Fi one does
+# not - the bedroom TV plays two seconds of it and then sits on "buffering".
+# 720 and 480 re-encode the same composite, text and sleeve included, smaller
+# and cheaper for that kind of link.
+CAST_PROFILES: dict[int, tuple[str, str, str, str, bool]] = {
+    # height: (x264 preset, bitrate, maxrate, bufsize, zero latency)
+    1080: ("ultrafast", "5M", "6M", "5M", True),
+    720: ("veryfast", "2500k", "3000k", "2500k", False),
+    480: ("veryfast", "1000k", "1200k", "1000k", False),
+}
 
 # The cover the cast picture should be drawing, set by commit().
 CURRENT_ART: dict[str, str] = {"path": ""}
@@ -3961,7 +4039,7 @@ CAST_EMBED_HTML = """<!DOCTYPE html>
   const video = document.querySelector("video");
   const restart = () => {
     setTimeout(() => {
-      video.src = "{source}?t=" + Date.now();
+      video.src = "{source}{sep}t=" + Date.now();
       video.play().catch(() => {});
     }, 2000);
   };
@@ -4020,6 +4098,61 @@ def square_frame(frame: bytes) -> bytes:
     except (OSError, subprocess.SubprocessError):
         return frame
     return cropped.stdout if cropped.returncode == 0 and cropped.stdout else frame
+
+
+def cast_quality(value: str | None) -> int:
+    """The picture height a listener asked for on its URL; anything else is full size."""
+    try:
+        height = int(value or "")
+    except (TypeError, ValueError):
+        return 1080
+    return height if height in CAST_PROFILES else 1080
+
+
+def cast_q(request: web.Request) -> str:
+    """The ?q= a page's own stream URL should carry; empty for the full picture.
+
+    /embed takes the same flag as /cast.mp4 and /plain.mp4 it frames, so a tile
+    that only needs a small picture (the dashboard's, on a phone) asks for one.
+    """
+    height = cast_quality(request.query.get("q"))
+    return "" if height >= 1080 else "?q=%d" % height
+
+
+def embed_page(path: str, request: web.Request) -> str:
+    """The iframe page for one stream path, at the height the embed asked for."""
+    suffix = cast_q(request)
+    page = CAST_EMBED_HTML.replace("{source}", path + suffix)
+    return page.replace("{sep}", "&" if suffix else "?")
+
+
+def cast_video(height: int, graph: str) -> tuple[str, str]:
+    """(the filter graph to run, the label to map) for a listener's picture height.
+
+    cast_graph() ends with [o], so scaling is one more chain rather than a second
+    graph: the sleeve and both text lines are already composited at 1080 and come
+    down with everything else.
+    """
+    if height >= 1080:
+        return graph, "[o]"
+    return "%s;[o]scale=-2:%d[s]" % (graph, height), "[s]"
+
+
+def cast_encoder_args(height: int) -> list[str]:
+    """libx264's arguments for one listener, taken from CAST_PROFILES."""
+    preset, bitrate, maxrate, bufsize, low_delay = CAST_PROFILES.get(
+        height, CAST_PROFILES[1080]
+    )
+    arguments = ["-c:v", "libx264", "-preset", preset]
+    if low_delay:
+        arguments += ["-tune", "zerolatency"]
+    arguments += [
+        "-b:v", bitrate,
+        "-maxrate", maxrate,
+        "-bufsize", bufsize,
+        "-g", "15",
+    ]
+    return arguments
 
 
 def cast_stream_tail(container: str) -> list[str]:
@@ -4118,6 +4251,10 @@ class VideoCast:
         self.process: Any = None
         self.feeder: Any = None
         self.last_request = 0.0
+        # When the current pipeline was spawned. A fresh ffmpeg needs several
+        # seconds before its first segment, which the stall watchdog must not
+        # mistake for a freeze (it restarted this one in a loop until it was told).
+        self.started_at = 0.0
         self.paused_until = 0.0
         self.mode = cfg.cast_mode
         # (target, url, content type) of the last cast that was handed to a receiver, so a
@@ -4198,6 +4335,7 @@ class VideoCast:
         if self.running:
             self.touch()
             return True
+        await self.warm_source()
         # "What to cast" is the saved setting; api_cast keeps it in step with any per-cast
         # mode it was given, so the pipeline is always built from the same value the page
         # shows.
@@ -4224,8 +4362,7 @@ class VideoCast:
             "ffmpeg", "-hide_banner", "-loglevel", "error",
             *audio_inputs,
             "-filter_complex", cast_graph(self.cfg), "-map", "[o]", *audio_outputs,
-            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "15",
+            *cast_encoder_args(1080),
             "-f", "hls", "-hls_time", "2", "-hls_list_size", str(CAST_SEGMENTS),
             # temp_file: a segment only appears under its real name once it is
             # complete, so a receiver that asks a moment early can never be
@@ -4251,12 +4388,39 @@ class VideoCast:
             return False
         self.feeder = asyncio.create_task(self._feed(blank))
         self.touch()
+        self.started_at = time.monotonic()
         log.info(
             "Cast picture started from %s on port %d",
             self.cfg.video_source or CAST_SOURCE_DEFAULT,
             CAST_PORT,
         )
         return True
+
+    async def warm_source(self) -> None:
+        """Get go2rtc's producer running *before* the pipeline connects to it.
+
+        go2rtc stops a source's producer when its last consumer leaves and starts
+        a new one for the next consumer, and the connection that triggers it can
+        sit without frames while that happens - measured here as the whole 25 s
+        grace, every time the add-on had just started, with only the watchdog's
+        restart working. One frame request does that work first, while there is no
+        pipeline to starve.
+        """
+        source = self.cfg.video_source or CAST_SOURCE_DEFAULT
+        name = source.rstrip("/").rsplit("/", 1)[-1]
+        if not name or "//" not in source:
+            return
+        host = source.split("//", 1)[-1].split("/", 1)[0].split(":")[0]
+        url = "http://%s:1984/api/frame.jpeg?src=%s" % (host, name)
+        try:
+            async with aiohttp.ClientSession() as session:
+                timeout = aiohttp.ClientTimeout(total=10)
+                async with session.get(url, timeout=timeout) as response:
+                    await response.read()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            # Not fatal: the pipeline can still connect, and its stall watchdog is
+            # what deals with a source that never comes up.
+            log.debug("Could not warm %s before starting the picture (%s)", name, err)
 
     async def _feed(self, blank: Path) -> None:
         """Top the image input up with the current cover so the sleeve can change live."""
@@ -4387,12 +4551,15 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
         cast.touch()
         blank = await asyncio.to_thread(ensure_blank)
         audio_inputs, audio_outputs = cast_inputs(cfg, cfg.cast_mode)
+        # ?q=720 is for a receiver on Wi-Fi (see CAST_PROFILES); no query at all is
+        # the full picture, so the page and the Node-RED flow keep what they had.
+        height = cast_quality(request.query.get("q"))
+        graph, label = cast_video(height, cast_graph(cfg))
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error",
             *audio_inputs,
-            "-filter_complex", cast_graph(cfg), "-map", "[o]", *audio_outputs,
-            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "15",
+            "-filter_complex", graph, "-map", label, *audio_outputs,
+            *cast_encoder_args(height),
             *cast_stream_tail(container),
         ]
         try:
@@ -4431,17 +4598,39 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
         )
         await response.prepare(request)
         log.info(
-            "Cast picture streaming as %s to %s",
+            "Cast picture streaming as %s at %dp to %s",
             "MP4" if container == "mp4" else "MPEG-TS",
+            height,
             request.remote,
         )
         sent = 0
         try:
             while True:
-                chunk = await process.stdout.read(32768)
+                try:
+                    chunk = await asyncio.wait_for(
+                        process.stdout.read(32768), CAST_LISTENER_STALL_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    log.warning(
+                        "Cast picture produced nothing for %ds (ffmpeg alive, buffer "
+                        "frozen) - ending the stream to %s",
+                        CAST_LISTENER_STALL_SECONDS,
+                        request.remote,
+                    )
+                    break
                 if not chunk:
                     break
-                await response.write(chunk)
+                try:
+                    await asyncio.wait_for(
+                        response.write(chunk), CAST_LISTENER_STALL_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    log.warning(
+                        "Cast receiver %s stopped reading for %ds - dropping it",
+                        request.remote,
+                        CAST_LISTENER_STALL_SECONDS,
+                    )
+                    break
                 sent += len(chunk)
                 cast.touch()
         except (ConnectionResetError, asyncio.CancelledError):
@@ -4499,11 +4688,11 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             # panel already names the track above this tile, and a square crop of a 16:9
             # frame cuts into text burned in at the bottom left.
             return web.Response(
-                text=CAST_EMBED_HTML.replace("{source}", "/plain.mp4"),
+                text=embed_page("/plain.mp4", request),
                 content_type="text/html",
             )
         return web.Response(
-            text=CAST_EMBED_HTML.replace("{source}", "/cast.mp4"),
+            text=embed_page("/cast.mp4", request),
             content_type="text/html",
         )
 
@@ -4523,10 +4712,11 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             "ffmpeg", "-hide_banner", "-loglevel", "error",
             "-rtsp_transport", "tcp", "-i", source,
             "-an",
-            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-b:v", "5M", "-maxrate", "6M", "-bufsize", "5M", "-g", "15",
-            *cast_stream_tail("mp4"),
         ]
+        height = cast_quality(request.query.get("q"))
+        if height < 1080:
+            command += ["-vf", "scale=-2:%d" % height]
+        command += [*cast_encoder_args(height), *cast_stream_tail("mp4")]
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,
@@ -4541,13 +4731,34 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             headers={"Content-Type": "video/mp4", "Cache-Control": "no-store"},
         )
         await response.prepare(request)
-        log.info("Camera only (no overlay) streaming to %s", request.remote)
+        log.info("Camera only (no overlay) streaming at %dp to %s", height, request.remote)
         try:
             while True:
-                chunk = await process.stdout.read(32768)
+                try:
+                    chunk = await asyncio.wait_for(
+                        process.stdout.read(32768), CAST_LISTENER_STALL_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    log.warning(
+                        "Camera-only stream produced nothing for %ds (ffmpeg alive, "
+                        "buffer frozen) - ending the stream to %s",
+                        CAST_LISTENER_STALL_SECONDS,
+                        request.remote,
+                    )
+                    break
                 if not chunk:
                     break
-                await response.write(chunk)
+                try:
+                    await asyncio.wait_for(
+                        response.write(chunk), CAST_LISTENER_STALL_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    log.warning(
+                        "Camera-only receiver %s stopped reading for %ds - dropping it",
+                        request.remote,
+                        CAST_LISTENER_STALL_SECONDS,
+                    )
+                    break
                 cast.touch()
         except (ConnectionResetError, asyncio.CancelledError):
             pass
@@ -4625,7 +4836,7 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
     stamp = None
     changed_at = time.monotonic()
     while True:
-        await asyncio.sleep(5)
+        await asyncio.sleep(2)
         if not cast.running:
             stamp, changed_at = None, time.monotonic()
             continue
@@ -4635,6 +4846,11 @@ async def cast_server(cfg: Config, cast: VideoCast, status: dict[str, Any]) -> N
             current = None
         if current != stamp:
             stamp, changed_at = current, time.monotonic()
+            continue
+        if time.monotonic() - cast.started_at < CAST_START_GRACE_SECONDS:
+            # A pipeline that has only just started has not written a segment
+            # yet; keep moving the baseline instead of calling it stalled.
+            changed_at = time.monotonic()
             continue
         stalled = time.monotonic() - changed_at
         if stalled >= CAST_STALL_SECONDS:

@@ -72,6 +72,11 @@ card:
           # page to fill the box), so the panel shows live video. aspect_ratio 100% keeps it
           # square like the sleeve beside it; if the card ever renders as a blank box, the
           # square /still.jpg tile is the fallback.
+          # plain=1, not rtc=1: go2rtc's player is the tile's own player, and a
+          # second consumer of that stream makes go2rtc re-create its producer,
+          # which kills the add-on composite's rtsp feed - the televisions then
+          # sit on "buffering" until the stall watchdog restarts it. 480p is a
+          # small tile and costs a fraction of one core.
           type: iframe
           aspect_ratio: 100%
-          url: http://<home-assistant>:8100/embed?rtc=1
+          url: http://<home-assistant>:8100/embed?plain=1&q=480

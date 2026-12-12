@@ -8,7 +8,7 @@ publishing, ffmpeg for decoding and for the FLAC encode; no framework, no tests 
 
 Version lives in two places and both must be bumped together:
 `vinyl_ear/config.yaml` (`version:`) and `VERSION` in `vinyl_ear/app/main.py` (that is
-what the startup banner prints). Current: **0.11.56**.
+what the startup banner prints). Current: **0.11.69**.
 
 ```
 vinyl_ear/config.yaml      add-on manifest: audio: true, homeassistant_api: true,
@@ -872,6 +872,74 @@ patch the storage file from those, do not hand-edit the JSON.
 
 
 
+31. **The cast picture pushes ~6.6 Mbit/s of 1080p, and a Wi-Fi receiver that gives up on it
+    leaves its encoder running.** Asked "what bitrate are we pushing": `-b:v 5M -maxrate 6M
+    -bufsize 5M`, `libx264 -preset ultrafast -tune zerolatency -g 15`, plus AAC 192k when the
+    cast carries audio. That is the persistent HLS composite and every per-listener
+    `/cast.mp4`, and it measures 1.5-1.7 MB per 2 s segment — **~6.6 Mbit/s**, which the wired
+    lounge TV takes and the Wi-Fi bedroom TV does not (it pulls a 2.5 s buffer and sits on
+    "buffering", `media_position` 0.24 for ever). Since 0.11.64 both streams take an optional
+    `?q=` height: `1080` (default, and what the page and every existing caller get), `720`
+    (~2.5 Mbit/s) and `480` (~1 Mbit/s), which append `scale=-2:<h>` to the composite graph and
+    use `veryfast` rather than `ultrafast -tune zerolatency`. The sleeve and both text lines are
+    already composited, so they come down with the picture. It is a query parameter saved as the `cast_quality` setting (in
+    `/data/rip-settings.json`, beside `cast_mode`): the page's **picture** dropdown appends it
+    to the URL it casts, and a flow that names its own cast URL — the Node-RED one here —
+    simply appends `?q=720` to it, so only the television that needs less asks for less. Measured in the add-on's own image against the
+    live stream: 1280x720 at 2.56 Mbit/s, 854x480 at 1.02, 1920x1080 at 5.78.
+    The other half of that evening: `/cast.mp4` is one ffmpeg per listener, and the handler
+    only noticed a dead client when `response.write` raised, so a receiver that stopped reading
+    (or an RTSP consumer go2rtc had dropped, which leaves ffmpeg in `nanosleep` for ever) pinned
+    a full 1080p decode+encode *and* its task indefinitely — two of them, `wchar` in
+    `/proc/<pid>/io` frozen at 7.8 MB and 12.9 MB, one in `anon_pipe_write` and one in
+    `nanosleep`, while the composite's segments kept rolling. `live_picture` now wraps the read
+    and the write in `asyncio.wait_for(…, CAST_LISTENER_STALL_SECONDS)` (10 s) and ends the
+    stream with a warning, so that leak is bounded and says so in the log. Quick checks:
+    `ls -l /dev/shm/vinyl-ear-cast` gives the segment sizes (1.5 MB per 2 s is 6 Mbit/s), and a
+    frozen `wchar` on a live `/cast.mp4` ffmpeg is a dead listener, not a quiet room.
+
+    **The real cause of "buffering" on both televisions was go2rtc, not the bitrate
+    (0.11.69).** The lounge TV is wired and buffered too, so bandwidth was never it: the
+    composite is a single ffmpeg (camera → h264 + sleeve + text) fed over RTSP by go2rtc,
+    and go2rtc stops a source's producer when its last consumer leaves and starts a new one
+    for the next. The connection that triggers that can sit with no frames, and ffmpeg has
+    no way to notice (no `-reconnect` for an rtsp input in this image), so the whole
+    pipeline goes silent until the watchdog restarts it. Two fingerprints prove it and both
+    are cheap to look for:
+
+    - `docker exec app_a889bffc_go2rtc sh -c 'grep -l ffmpeg /proc/[0-9]*/comm'` — a *new*
+      `ffmpeg -f v4l2 … /dev/video0` in the go2rtc container whose age is minutes, while
+      the one before it has gone, is a producer re-create. Here one appeared at exactly the
+      second the dashboard tile was opened.
+    - `GET /api/streams` on go2rtc (port 1984) lists a stream's producers and consumers; the
+      add-on's composite is the `rtsp` consumer with `Lavf…` as its user agent, so anything
+      else in that list is what provoked the churn.
+
+    What actually provoked it was our own dashboard: the Lounge Remote view's tile is an
+    `iframe` on `/embed?rtc=1`, i.e. go2rtc's *own player*, a second consumer of the same
+    stream. That tile is now `/embed?plain=1&q=480` (the add-on's camera-only MP4, 854x480,
+    ~1 Mbit/s, one encode per open tile) and `/embed` forwards `q` to whatever it frames, so
+    browsers never touch go2rtc again. Three more things came out of the same evening:
+
+    - the stall window was 20 s, which is 20 s of "buffering" per freeze: it is now
+      `CAST_STALL_SECONDS` 5 s (poll 2 s), still guarded by `CAST_START_GRACE_SECONDS` 25 s
+      so a pipeline that has only just been spawned — 5-7 s to first segment, up to 18 s
+      while go2rtc starts its producer — is not mistaken for a freeze and restarted in a
+      loop. The grace resets the stall clock rather than skipping the whole check, so a
+      freeze in a *running* pipeline is still caught in 5 s.
+    - `VideoCast.start()` now calls `warm_source()` first: one `/api/frame.jpeg?src=<name>`
+      to go2rtc, which is what makes the producer start, done while there is no pipeline to
+      starve. Before that, the *first* pipeline after every add-on restart produced nothing
+      for the whole grace and only the watchdog's restart worked (two for two, at 18:45:07
+      and 18:47:25). After it: zero "wrote nothing" over the first minute of a fresh boot.
+    - `/embed`'s cache-buster was a hard-coded `?t=`, which on top of `?q=480` produced
+      `/plain.mp4?q=480?t=…` — a query of `q=480?t=…`, i.e. an unparseable height that fell
+      back to 1080p. `embed_page()` now chooses `&` or `?` (`{sep}`); check the served page's
+      `<video src>` and the restart line when a tile's picture is more expensive than asked.
+
+
+
+
 ## Ripping
 
 `RipRecorder` + `rip_worker()` write WAV as the chunks arrive (a `wave` handle, patched on
@@ -894,6 +962,9 @@ and `VideoCast.start()` builds the pipeline from it — the Node-RED automation 
 because it names the stream in its own action data. The old `cast_mode` option is gone from
 `config.yaml`; an install that had it set to something other than `video` has to pick once in
 the page, because the supervisor prunes the key before the add-on can read it.
+The Casting panel's `picture` dropdown saves `cast_quality` (`1080`/`720`/`480`, default
+`1080`) in the same file for the same reason: it is what the cast picture is encoded at, and
+a Wi-Fi receiver needs a smaller one — see gotcha 31.
 `Config` is therefore *not* frozen — every task holds the same object and `apply_settings()`
 mutates its fields, so the next decision (the auto-rip block, the next `recorder.start()`, the
 next split) sees the new value immediately; only the file write is blocking, hence the
