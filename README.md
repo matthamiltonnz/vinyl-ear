@@ -346,7 +346,10 @@ installation.
   deleted. Files are addressed by name and only inside `rip_dir`, so nothing else on the disk
   is reachable; the file being written is refused until it is closed.
 - **Radio stream** — whether the encoder is running, how many listeners are attached, the
-  codec, and the stream URL with a **Copy URL** button. The clipboard API only exists in a
+  codec, how much audio has been dropped for a slow encoder, and the stream URL with a
+  **Copy URL** button. A stream that has listeners but has produced nothing for six seconds is
+  restarted (the page and the log say so), because an ffmpeg that is alive and fed can still
+  stop producing. The clipboard API only exists in a
   secure context, so on a plain-http ingress origin the button falls back to selecting the
   text; the URL is `user-select: all` either way.
 - **Event log** — the last 40 things that happened: recognitions, refusals, gate changes and

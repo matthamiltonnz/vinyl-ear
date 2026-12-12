@@ -74,4 +74,4 @@ card:
           # square /still.jpg tile is the fallback.
           type: iframe
           aspect_ratio: 100%
-          url: http://192.168.234.3:8100/embed?rtc=1
+          url: http://<home-assistant>:8100/embed?rtc=1

@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.56"
+VERSION = "0.11.59"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -149,6 +149,11 @@ STREAM_QUEUE_CHUNKS = 40
 # running before its ffmpeg is stopped.
 STREAM_BUFFER_BYTES = 512 * 1024
 STREAM_IDLE_STOP_SECONDS = 15.0
+# How long the encoder's output may stand still, with somebody listening, before it is
+# presumed wedged and restarted. The buffer moves every ~0.1 s at 320 kbit/s, so this only
+# fires on a pipeline that is alive and producing nothing - which is otherwise invisible:
+# the server still answers, `running` is still true, and every listener just waits.
+STREAM_STALL_SECONDS = 6.0
 # FLAC compression level for the lossless stream: 5 is a good CPU/size balance at 44.1 kHz.
 STREAM_FLAC_LEVEL = 5
 # The web UI is served on this port and reached through Home Assistant ingress (see
@@ -2675,6 +2680,7 @@ INDEX_HTML = (
     <div class="row"><span>state</span><span id="streamState">off</span></div>
     <div class="row"><span>listeners</span><span id="streamClients">0</span></div>
     <div class="row"><span>quality</span><span id="streamBitrate">—</span></div>
+    <div class="row"><span>dropped</span><span id="streamDropped">—</span></div>
     <p class="muted">A plain HTTP audio stream, so anything that takes a radio URL can
       play it — Music Assistant, VLC, a phone, another Home Assistant:</p>
     <p class="buttons"><code id="streamUrl">—</code>
@@ -2936,6 +2942,11 @@ function renderStream(status) {
     ? "http://" + location.hostname + ":8098/stream." + format
     : "";
   $("streamUrl").textContent = streamUrlText || "—";
+  $("streamDropped").textContent = !stream.enabled
+    ? "—"
+    : (stream.dropped
+        ? Math.round(stream.dropped / 1024) + " KiB since the encoder started"
+        : "nothing");
   $("streamCopy").disabled = !streamUrlText;
 }
 
@@ -3153,7 +3164,7 @@ function renderCast(status) {
   $("castUrl").textContent = castUrlText || "not available";
   $("castCopy").disabled = !castUrlText;
   $("castStart").disabled = !enabled;
-  $("castStop").disabled = !cast.running;
+  $("castStop").disabled = !(cast.running || cast.casting);
   for (const option of pick.options) {
     option.disabled = option.value !== "video" && !withAudio;
   }
@@ -3178,8 +3189,18 @@ async function castAction(action) {
       body: JSON.stringify(body),
     });
     const text = await response.text();
+    let stopped = {};
+    if (response.ok && action === "stop") {
+      try { stopped = JSON.parse(text) || {}; } catch (err) { stopped = {}; }
+    }
     $("castHint").textContent = response.ok
-      ? (action === "start" ? "cast requested" : "cast stopped")
+      ? (action === "start"
+          ? "cast requested"
+          : (stopped.device
+              ? (stopped.device_stopped
+                  ? stopped.device + " stopped"
+                  : "pipeline stopped, " + stopped.device + " may still be playing")
+              : "cast stopped"))
       : (text || `could not ${action} the cast`);
     refresh();
   } catch (err) {
@@ -3330,6 +3351,9 @@ async def web_server(
             "port_audio": STREAM_PORT,
             "stream_enabled": cfg.stream_enabled,
             "running": bool(cast is not None and cast.running),
+            # A cast can outlive the pipeline: the receiver keeps the media it was given,
+            # so "we still have something to stop" is its own fact.
+            "casting": bool(cast is not None and cast.last_cast is not None),
         }
         payload["reasons"] = list((gate or {}).get("reasons") or [])
         payload["listen_button"] = bool((gate or {}).get("manual"))
@@ -3453,7 +3477,15 @@ async def web_server(
             raise web.HTTPConflict(text="the cast picture is not available")
         if action == "stop":
             await cast.stop(pause=True)
-            return web.json_response({"cast": "stopped"})
+            # The pipeline going quiet is not the cast ending: the receiver has to be told.
+            target = str(body.get("target") or "")
+            if not target and cast.last_cast is not None:
+                target = cast.last_cast[0]
+            stopped = await stop_cast(target)
+            cast.last_cast = None
+            return web.json_response(
+                {"cast": "stopped", "device": target, "device_stopped": bool(stopped)}
+            )
         mode = str(body.get("mode") or cfg.cast_mode or "video").strip().lower()
         if mode not in CAST_MODES:
             raise web.HTTPBadRequest(text="mode must be one of " + ", ".join(CAST_MODES))
@@ -3643,11 +3675,13 @@ class StreamEncoder:
         self.channels = channels
         self.audio = StreamBuffer()
         self.clients = 0
+        self.dropped = 0
         self.idle_since: float | None = time.monotonic()
         self.process: asyncio.subprocess.Process | None = None
         self.feed: "asyncio.Queue[bytes] | None" = None
         self.tasks: list["asyncio.Task[Any]"] = []
         self._lock = asyncio.Lock()
+        self.started_at = 0.0
 
     @property
     def running(self) -> bool:
@@ -3714,6 +3748,8 @@ class StreamEncoder:
                 self.process = None
                 return
             self.feed = asyncio.Queue(maxsize=STREAM_QUEUE_CHUNKS)
+            self.started_at = time.monotonic()
+            self.dropped = 0
             self.tasks = [
                 asyncio.create_task(self._feed_encoder()),
                 asyncio.create_task(self._read_encoder()),
@@ -3750,7 +3786,10 @@ class StreamEncoder:
         try:
             feed.put_nowait(data)
         except asyncio.QueueFull:
-            pass
+            # The encoder is behind. Dropping is the right trade (the capture must never
+            # wait for it), but it is also the only way a listener hears a seam, so count
+            # it and let the page say so.
+            self.dropped += len(data)
 
     async def _feed_encoder(self) -> None:
         process = self.process
@@ -3763,8 +3802,13 @@ class StreamEncoder:
                 data = await feed.get()
                 process.stdin.write(data)
                 await process.stdin.drain()
-        except (asyncio.CancelledError, OSError):
+        except asyncio.CancelledError:
             pass
+        except OSError as err:
+            log.warning(
+                "Stream encoder stopped taking audio (%s); the stream watchdog restarts it",
+                err,
+            )
 
     async def _read_encoder(self) -> None:
         process = self.process
@@ -3776,8 +3820,12 @@ class StreamEncoder:
                 if not data:
                     break
                 self.audio.append(data)
-        except (asyncio.CancelledError, OSError):
+        except asyncio.CancelledError:
             pass
+        except OSError as err:
+            log.warning(
+                "Stream encoder output failed (%s); the stream watchdog restarts it", err
+            )
 
 
 CAST_PORT = 8100
@@ -4676,6 +4724,38 @@ async def play_cast(
     return True
 
 
+async def stop_cast(target: str) -> bool:
+    """Ask Home Assistant to stop whatever is being played on a device.
+
+    Stopping the encoder is not enough. The receiver keeps the media it was handed and goes
+    back to the URL for ever, so the television sits on "buffering" while the pipeline is
+    already off - which is exactly what "the Stop button does nothing" looks like. Only a
+    media_stop on the player ends it.
+    """
+    if not target:
+        return False
+    token = os.environ.get("SUPERVISOR_TOKEN", "")
+    if not token:
+        log.warning("No supervisor token; cannot stop the cast on %s", target)
+        return False
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                "http://supervisor/core/api/services/media_player/media_stop",
+                json={"entity_id": target},
+                headers={"Authorization": "Bearer " + token},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as response:
+                if response.status >= 300:
+                    log.warning("Could not stop %s: HTTP %s", target, response.status)
+                    return False
+    except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        log.warning("Could not stop %s: %s", target, err)
+        return False
+    log.info("Asked %s to stop", target)
+    return True
+
+
 async def stream_server(
     cfg: Config, encoder: StreamEncoder, status: dict[str, Any]
 
@@ -4792,6 +4872,8 @@ async def stream_server(
 
     async def reaper() -> None:
         """Stop ffmpeg when nobody has been listening for a while."""
+        watched_bytes = encoder.audio.end
+        watched_at = time.monotonic()
         while not stop.is_set():
             status["stream"] = {
                 "enabled": True,
@@ -4799,9 +4881,29 @@ async def stream_server(
                 "bitrate": cfg.stream_bitrate,
                 "format": encoder.format,
                 "running": encoder.running,
+                "dropped": encoder.dropped,
             }
             if encoder.clients > 0:
                 encoder.idle_since = None
+                # An encoder can be alive, fed, and still produce nothing: ffmpeg wedges on
+                # a dead input, or its feeder task dies on a broken pipe. Nobody is told -
+                # the server answers, `running` stays true, and every listener waits for
+                # audio that will never come (which is what "the stream chirps / goes
+                # quiet" looked like). Watch the buffer instead of trusting the process.
+                if encoder.audio.end != watched_bytes:
+                    watched_bytes = encoder.audio.end
+                    watched_at = time.monotonic()
+                elif time.monotonic() - max(watched_at, encoder.started_at) >= STREAM_STALL_SECONDS:
+                    log.warning(
+                        "Stream produced nothing for %ds with %d listener(s) attached "
+                        "(ffmpeg alive, buffer frozen) - restarting it",
+                        STREAM_STALL_SECONDS,
+                        encoder.clients,
+                    )
+                    await encoder.stop()
+                    await encoder.start()
+                    watched_bytes = encoder.audio.end
+                    watched_at = time.monotonic()
             elif encoder.idle_since is None:
                 encoder.idle_since = time.monotonic()
             elif time.monotonic() - encoder.idle_since >= STREAM_IDLE_STOP_SECONDS:

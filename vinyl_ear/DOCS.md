@@ -103,8 +103,12 @@ Home Assistant's ingress:
   it measured and set.
 - **Rip settings** — folder, format, time limit, auto start, auto stop, auto gain, trim silence
   and split tracks. Saved with **Save settings**, applied immediately.
-- **Radio stream** — whether the encoder is running, how many listeners, the codec, and the URL
-  with a **Copy URL** button.
+- **Radio stream** — whether the encoder is running, how many listeners, the codec, how much
+  audio it has dropped for a slow encoder, and the URL with a **Copy URL** button. An encoder
+  that has listeners but has produced nothing for six seconds is restarted.
+- **Casting** — what to send, which device, whether the pipeline is running, the URL, a
+  **Cast** button and a **Stop** that also stops the television (stopping our encoder alone
+  leaves the receiver waiting on a URL for ever).
 - **Event log** — the last 40 things that happened: recognitions, refusals, gate changes, rip
   starts and stops, a stalled capture.
 

@@ -824,6 +824,42 @@ patch the storage file from those, do not hand-edit the JSON.
     queue — which is the signature of this, not of a stalled card (gotcha 19).
 
 
+30. **A stream encoder can be alive, fed, and producing nothing — and a receiver outlives a stopped
+    cast.** Two symptoms on the same evening, both of which looked healthy from inside the code.
+    - **The radio stream.** `StreamEncoder` said `running: true` with two clients, yet a listener
+      read *nothing*, and clients kept joining and going away every ~40 s. The stream's ffmpeg was
+      in `anon_pipe_read` with frozen CPU time — waiting on stdin that never came — while `parec`
+      itself was fine. `push()` drops silently when the feed queue is full and `_feed_encoder` /
+      `_read_encoder` caught `OSError` with a bare `pass`, so a dead feeder was invisible; the
+      listener handler also counts the client before `start()`, so `clients` never reached 0 and
+      the reaper never recycled it. 0.11.59 counts drops in `push()`
+      (`status["stream"]["dropped"]`, the page's `dropped` row), logs why a feeder stopped instead
+      of swallowing it, and a watchdog in `stream_server`'s 2 s loop restarts the encoder when
+      `encoder.audio.end` has not moved for `STREAM_STALL_SECONDS` (6 s) with listeners attached.
+      It has to honour `started_at` as a grace period: without it a fresh encoder trips the check
+      on the first pass, because the buffer only starts moving once ffmpeg has produced something.
+      Verified by `SIGSTOP`-ping the stream's ffmpeg: one warning ("Stream produced nothing for 6s
+      with 1 listener(s) attached (ffmpeg alive, buffer frozen) — restarting it"), a new pid, and
+      the *existing* listener resumed without reconnecting. Read `dropped` before blaming the
+      client for a chirp: a seam is the only thing a listener hears that the capture never had.
+    - **Cast Stop.** `cast.stop(pause=True)` turned the encoder off but never told the receiver,
+      which keeps the media it was handed and goes back to the URL for ever — the television sat
+      on "buffering" while the pipeline was already off, which is exactly what "the Stop button
+      does nothing" looks like from the sofa. `stop_cast()` now posts `media_player/media_stop` to
+      that device (the target comes from `cast.last_cast`, which exists for the stall watchdog),
+      `api_cast` forgets `last_cast` on a stop, and the page enables Stop while a cast is
+      *remembered* (`cast.casting`) rather than only while the pipeline runs. Proved on the
+      bedroom TV: `buffering` before, `idle` after `{"cast": "stopped", "device_stopped": true}`.
+    - **What is not ours.** On this bedroom TV (`app_id CC1AD845`, Default Media Receiver) *every*
+      live variant stalled at 2–3 s of media: `/cast.mp4` with h264+aac, the same URL video-only,
+      and `/cast.m3u8` (which got to 17.9 s), while `ffprobe` on a grabbed fragment showed both
+      tracks starting at 0 and the server was still writing to the TV's socket. The lounge TV plays
+      the identical `/cast.mp4` for minutes. Treat "buffering" there as the receiver or its link,
+      not the pipeline: watch `media_position` for a minute through `/core/api/states`, and check
+      the TV's *other* entities — `bedroom_tv_2` was `on` with app
+      `com.google.android.apps.tv.dreamx`, i.e. the set was sitting in ambient mode.
+
+
 
 
 ## Ripping
