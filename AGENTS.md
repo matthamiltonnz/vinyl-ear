@@ -1031,6 +1031,16 @@ form can be filled from the same poll. Recordings are served by *name* only
 check: there is no path parameter to traverse, and this is the add-on's only write/delete
 surface.
 
+The Casting panel's `players now` row (0.11.61) comes from `VideoCast.refresh_targets()`, which
+asks Home Assistant's `/core/api/states` for `media_player.*` whose `media_content_id` points at
+`:<CAST_PORT>/` or `:<STREAM_PORT>/`, cached for `CAST_TARGETS_SECONDS` (5 s) because the page
+polls every second. That is deliberately not `last_cast`: a cast is often made by the Node-RED
+flow, which the add-on never sees, and HA is the only place that knows who is actually playing.
+The state matters as well as the URL — HA keeps `media_content_id` after a stop, so `idle`, `off`
+and `standby` are excluded or the row would name a television that is doing nothing. `last_cast`
+still drives the *asked, not playing* fallback, and an **audio** cast sets it too (0.11.62), or
+Stop would have no target to send `media_stop` to.
+
 Everything the page asks for is **relative** (`fetch("api/status")`, `href="files/…"`), which
 is what makes it work under the ingress prefix `/api/hassio_ingress/<token>/` without knowing
 the prefix. Absolute `/api/...` URLs would hit Home Assistant itself and 404. Artwork is the

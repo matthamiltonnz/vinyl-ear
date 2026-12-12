@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.59"
+VERSION = "0.11.62"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -2695,6 +2695,7 @@ INDEX_HTML = (
         <option value="audio">audio only</option>
       </select></div>
     <div class="row"><span>pipeline</span><span id="castState">off</span></div>
+    <div class="row"><span>players now</span><span id="castPlayers">—</span></div>
     <p class="buttons">
       <label class="muted" for="castTarget">device</label>
       <select id="castTarget"><option value="">pick a device</option></select>
@@ -3160,6 +3161,12 @@ function renderCast(status) {
   if (!withAudio) castModeChoice = "video";
   const urls = castUrls();
   $("castState").textContent = enabled ? (cast.running ? "running" : "armed") : "off";
+  const live = cast.targets || [];
+  $("castPlayers").textContent = !enabled
+    ? "—"
+    : (live.length
+        ? live.map((item) => item.name + " (" + item.state + ")").join(", ")
+        : (cast.last_device ? cast.last_device + " (asked, not playing)" : "nothing"));
   castUrlText = enabled ? (castModeChoice === "audio" ? urls.audio : urls.video) : "";
   $("castUrl").textContent = castUrlText || "not available";
   $("castCopy").disabled = !castUrlText;
@@ -3343,6 +3350,8 @@ async def web_server(
 
     async def api_status(_request: web.Request) -> web.StreamResponse:
         payload: dict[str, Any] = dict(status)
+        if cast is not None:
+            await cast.refresh_targets()
         payload["cast"] = {
             "enabled": cfg.cast_enabled,
             "mode": cfg.cast_mode,
@@ -3354,6 +3363,8 @@ async def web_server(
             # A cast can outlive the pipeline: the receiver keeps the media it was given,
             # so "we still have something to stop" is its own fact.
             "casting": bool(cast is not None and cast.last_cast is not None),
+            "targets": list(cast.targets) if cast is not None else [],
+            "last_device": (cast.last_cast[0] if cast is not None and cast.last_cast else ""),
         }
         payload["reasons"] = list((gate or {}).get("reasons") or [])
         payload["listen_button"] = bool((gate or {}).get("manual"))
@@ -3520,6 +3531,10 @@ async def web_server(
                 },
                 target=target,
             )
+            if played:
+                # So Stop can end it: an audio cast is a plain media_player playing our radio,
+                # and nothing else records that this add-on sent it there.
+                cast.last_cast = (target, audio_url, "audio/mpeg")
             return web.json_response({"cast": "playing" if played else "refused"})
         url = str(body.get("url") or "")
         if not url:
@@ -3834,6 +3849,10 @@ CAST_IDLE_STOP_SECONDS = 90.0
 # wedged (lost stream, starved feeder) and has to be restarted: the process and the
 # server both still look healthy, but the receiver sees an empty playlist for ever.
 CAST_STALL_SECONDS = 20.0
+# How often the add-on asks Home Assistant which players are on one of its URLs. The page
+# polls every second, and a cast can be made by something else entirely (the Node-RED flow),
+# so the answer is read from HA's own state rather than remembered here.
+CAST_TARGETS_SECONDS = 5.0
 # A receiver starts a couple of segments behind the live edge and pauses in bursts, so the
 # window has to be longer than its longest pause: at six segments a player that stopped for
 # a few seconds came back to a segment ffmpeg had already deleted, took a 404 and sat on
@@ -4077,6 +4096,10 @@ class VideoCast:
         # stall restart can ask it to start again: a receiver whose playlist restarted
         # cannot resume by itself.
         self.last_cast: tuple[str, str, str] | None = None
+        # Who in Home Assistant is really playing one of our URLs - not just the last target
+        # this add-on asked for, because a cast can also come from the Node-RED flow.
+        self.targets: list[dict[str, str]] = []
+        self.targets_at = 0.0
 
     @property
     def running(self) -> bool:
@@ -4084,6 +4107,60 @@ class VideoCast:
 
     def touch(self) -> None:
         self.last_request = time.monotonic()
+
+    async def refresh_targets(self) -> None:
+        """Read from Home Assistant which players are on one of the add-on's URLs.
+
+        `last_cast` only knows what *this* add-on asked for, and a cast is often made by the
+        Node-RED flow instead. A player counts as casting when its `media_content_id` points at
+        the cast picture (`/cast.mp4`, `/cast.ts`, `/cast.m3u8`) or the radio stream, which is
+        the only place that fact exists. Cached for `CAST_TARGETS_SECONDS` because the page
+        polls once a second and this is a call to core.
+        """
+        now = time.monotonic()
+        if now - self.targets_at < CAST_TARGETS_SECONDS:
+            return
+        self.targets_at = now
+        token = os.environ.get("SUPERVISOR_TOKEN", "")
+        if not token:
+            return
+        marks = (f":{CAST_PORT}/", f":{STREAM_PORT}/")
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    "http://supervisor/core/api/states",
+                    headers={"Authorization": "Bearer " + token},
+                    timeout=aiohttp.ClientTimeout(total=5),
+                ) as response:
+                    if response.status >= 300:
+                        return
+                    states = await response.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+            log.debug("Could not read the players from Home Assistant (%s)", err)
+            return
+        found: list[dict[str, str]] = []
+        for state in states if isinstance(states, list) else []:
+            entity = str(state.get("entity_id", ""))
+            if not entity.startswith("media_player."):
+                continue
+            attributes = state.get("attributes") or {}
+            state_name = str(state.get("state") or "")
+            content = str(attributes.get("media_content_id") or "")
+            if not any(mark in content for mark in marks):
+                continue
+            if state_name in ("idle", "off", "standby"):
+                # Home Assistant keeps `media_content_id` after a stop, so the URL alone says
+                # only "this player was given our stream once"; the state says whether it is
+                # still on it.
+                continue
+            found.append(
+                {
+                    "entity": entity,
+                    "name": str(attributes.get("friendly_name") or entity),
+                    "state": state_name,
+                }
+            )
+        self.targets = sorted(found, key=lambda item: item["entity"])
 
     async def start(self, force: bool = False) -> bool:
         if force:

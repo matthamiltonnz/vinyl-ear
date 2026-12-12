@@ -106,7 +106,9 @@ Home Assistant's ingress:
 - **Radio stream** — whether the encoder is running, how many listeners, the codec, how much
   audio it has dropped for a slow encoder, and the URL with a **Copy URL** button. An encoder
   that has listeners but has produced nothing for six seconds is restarted.
-- **Casting** — what to send, which device, whether the pipeline is running, the URL, a
+- **Casting** — what to send, which device, whether the pipeline is running, **which players are
+  on one of the add-on's URLs right now** (read from Home Assistant's own state, so a cast made by
+  the Node-RED flow is listed too), the URL, a
   **Cast** button and a **Stop** that also stops the television (stopping our encoder alone
   leaves the receiver waiting on a URL for ever).
 - **Event log** — the last 40 things that happened: recognitions, refusals, gate changes, rip
