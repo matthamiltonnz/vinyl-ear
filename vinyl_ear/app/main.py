@@ -66,7 +66,7 @@ SETTING_FIELDS = (
     # The picture height a manual cast asks for (see CAST_QUALITIES).
     "cast_quality",
 )
-VERSION = "0.11.69"
+VERSION = "0.11.71"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -3197,7 +3197,9 @@ function renderCast(status) {
   }
   size.value = castQualityChoice;
   const urls = castUrls();
-  $("castState").textContent = enabled ? (cast.running ? "running" : "armed") : "off";
+  $("castState").textContent = enabled
+    ? (cast.running ? "running" : (cast.casting ? "per player" : "armed"))
+    : "off";
   const live = cast.targets || [];
   $("castPlayers").textContent = !enabled
     ? "—"
@@ -3600,9 +3602,13 @@ async def web_server(
             # The audio is muxed by ffmpeg at start, so a change of mode is a new process.
             cast.mode = mode
             await cast.stop()
-        if not await cast.start(force=True):
-            raise web.HTTPInternalServerError(text="could not start the cast picture")
         kind = cast_content_type(url)
+        # Only a playlist needs the composite: /cast.mp4, /cast.ts and /plain.mp4
+        # each get their own ffmpeg in live_picture/plain_mp4, and starting the
+        # composite as well put two 1080p encodes on this box for one viewer -
+        # which is enough to make the picture stutter on a receiver.
+        if kind == "application/x-mpegurl" and not await cast.start(force=True):
+            raise web.HTTPInternalServerError(text="could not start the cast picture")
         played = await play_cast(cfg, url, content_type=kind, target=target)
         if played:
             cast.last_cast = (target, url, kind)
@@ -4012,10 +4018,17 @@ def cast_graph(cfg: Config) -> str:
 
 
 def cast_content_type(url: str) -> str:
-    """What a media player should be told this URL is."""
-    if url.endswith(".mp4"):
+    """What a media player should be told this URL is.
+
+    The suffix decides and the query does not: /cast.mp4?q=720 is still an MP4.
+    Matching the raw string sent a ?q= cast to a receiver as
+    application/x-mpegurl, which then read a few seconds of it and gave up - it
+    looked exactly like "720p and 480p never start".
+    """
+    path = url.split("?", 1)[0].split("#", 1)[0]
+    if path.endswith(".mp4"):
         return "video/mp4"
-    if url.endswith(".ts"):
+    if path.endswith(".ts"):
         return "video/mp2t"
     return "application/x-mpegurl"
 

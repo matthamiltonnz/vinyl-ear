@@ -8,7 +8,7 @@ publishing, ffmpeg for decoding and for the FLAC encode; no framework, no tests 
 
 Version lives in two places and both must be bumped together:
 `vinyl_ear/config.yaml` (`version:`) and `VERSION` in `vinyl_ear/app/main.py` (that is
-what the startup banner prints). Current: **0.11.69**.
+what the startup banner prints). Current: **0.11.71**.
 
 ```
 vinyl_ear/config.yaml      add-on manifest: audio: true, homeassistant_api: true,
@@ -887,6 +887,15 @@ patch the storage file from those, do not hand-edit the JSON.
     to the URL it casts, and a flow that names its own cast URL — the Node-RED one here —
     simply appends `?q=720` to it, so only the television that needs less asks for less. Measured in the add-on's own image against the
     live stream: 1280x720 at 2.56 Mbit/s, 854x480 at 1.02, 1920x1080 at 5.78.
+    Two traps came with it. `cast_content_type()` matched the raw URL, so
+    `/cast.mp4?q=720` was announced to the receiver as `application/x-mpegurl` and the
+    television read a few seconds of it and gave up — "720p and 480p never start" — so the
+    suffix is now taken from the path and the query ignored. And `api_cast()` started the
+    composite for *every* cast, including the per-listener `/cast.mp4`/`/cast.ts`, which are
+    served by their own ffmpeg: one viewer meant two 1080p encodes (194 % of a core against
+    128 % with only the listener) and a picture that stutters. The composite is now started
+    only when the URL is a playlist, and the page's pipeline row says `per player` for the
+    per-listener case.
     The other half of that evening: `/cast.mp4` is one ffmpeg per listener, and the handler
     only noticed a dead client when `response.write` raised, so a receiver that stopped reading
     (or an RTSP consumer go2rtc had dropped, which leaves ffmpeg in `nanosleep` for ever) pinned
