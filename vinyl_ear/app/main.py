@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.54"
+VERSION = "0.11.55"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -156,9 +156,12 @@ STREAM_FLAC_LEVEL = 5
 WEB_PORT = 8099
 # How many chunk levels the UI keeps for its level history.
 WEB_LEVELS = 120
-# Chunks buffered between the capture and the rip writer: 2 s of audio, enough to cover a
-# slow disk or a FLAC encode without stalling the listener for long.
-RIP_QUEUE_CHUNKS = 8
+# Chunks buffered between the capture and the rip writer. A "chunk" is one `read()` of
+# `parec`'s output, and that is *not* `CHUNK_SECONDS`: parec hands over whatever it has,
+# about 8 KiB (43 ms of 48 kHz stereo), so this is a byte buffer, not a duration. 8 of them
+# was 0.34 s of a stereo line input and left the capture blocked the moment the writer
+# looked away; 64 is about half a megabyte, a couple of seconds of audio either way.
+RIP_QUEUE_CHUNKS = 64
 
 log = logging.getLogger("vinyl_ear")
 stop = threading.Event()
@@ -1964,10 +1967,17 @@ async def rip_worker(
                 try:
                     data = tape.get_nowait()
                 except asyncio.QueueEmpty:
-                    # Nothing to record: wait a moment so a STOP still gets served when
-                    # the capture stream has gone quiet or away.
-                    await asyncio.sleep(RIP_POLL_SECONDS)
-                    continue
+                    # Nothing queued yet: *wait on the tape*, not on a clock, so the next
+                    # chunk is taken the instant `parec` produces it. Sleeping here instead
+                    # turned every wake-up into dead time - the tape filled, `audio_reader`
+                    # blocked in `tap()`, and PulseAudio overran, so a 48 kHz stereo side was
+                    # written at 128 kB/s instead of 192 and the audio was genuinely chopped.
+                    # The timeout is what still lets a STOP (or the time limit) be served
+                    # when the capture has gone quiet, or away, and nothing is arriving.
+                    try:
+                        data = await asyncio.wait_for(tape.get(), RIP_POLL_SECONDS)
+                    except asyncio.TimeoutError:
+                        continue
                 remember(data)
                 if not recorder.recording:
                     continue

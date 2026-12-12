@@ -800,6 +800,30 @@ patch the storage file from those, do not hand-edit the JSON.
     tile already names the artist and album, and the square crop eats text drawn at the bottom
     left ("the track name is cropped, and redundant"). So the tile is camera-only.
 
+29. **A rip slept when the tape was empty, and that throttled the whole capture.** With the new
+    stereo 48 kHz line input the rip came back "a bit quiet and stuttering" and the WAV grew at
+    **127 kB/s instead of 192** — a third of the audio had never been recorded. `rip_worker()`
+    waited with `await asyncio.sleep(RIP_POLL_SECONDS)` (0.5 s) every time `tape.get_nowait()`
+    raised `QueueEmpty`, so in each 0.5 s cycle the reader could only put the 8 chunks the tape
+    holds before `tape.put()` blocked it; `parec`'s pipe then filled and PulseAudio overran,
+    dropping the rest. A "chunk" here is one `read()` of `parec`'s output — about 8 KiB, 43 ms of
+    48 kHz stereo — and *not* `CHUNK_SECONDS`, so `RIP_QUEUE_CHUNKS = 8` was 0.34 s, not the two
+    seconds its comment claimed. Only a source that needs more than 128 kB/s ever noticed:
+    mono 44.1 kHz wants 88, which is why the microphone never showed it. Now the worker waits
+    *on the tape* (`asyncio.wait_for(tape.get(), RIP_POLL_SECONDS)`, which still serves STOP and
+    the time limit when nothing is arriving) and the tape holds 64 chunks (about 0.5 MB).
+    Proved both ways without a turntable, in the add-on's own image: a standalone replica of the
+    pipeline with tape(8)+`sleep(0.5)` delivered 127,799 B/s and showed the tape permanently at
+    its limit; tape(8)+`wait_for` 190,950 B/s and an empty tape. Live, the same rip measured
+    127,416 B/s before and 191,434 B/s after, and `rip.seconds` then advanced 1:1 with the clock.
+    Two lessons for the next "is the card at fault?" question: a bare `parec` on the *same*
+    source delivered 190,406 B/s while the add-on managed 127,416, which is what put the blame
+    on the add-on; and the reader's own consumption is in `/proc/<parec pid>/io` (`wchar`), so
+    it can be watched without touching the code. `pip install py-spy` in the container and
+    `py-spy dump --pid 1` shows every thread idle in `epoll` when the reader is parked on a
+    queue — which is the signature of this, not of a stalled card (gotcha 19).
+
+
 
 
 ## Ripping
