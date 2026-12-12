@@ -8,7 +8,7 @@ publishing, ffmpeg for decoding and for the FLAC encode; no framework, no tests 
 
 Version lives in two places and both must be bumped together:
 `vinyl_ear/config.yaml` (`version:`) and `VERSION` in `vinyl_ear/app/main.py` (that is
-what the startup banner prints). Current: **0.11.31**.
+what the startup banner prints). Current: **0.11.56**.
 
 ```
 vinyl_ear/config.yaml      add-on manifest: audio: true, homeassistant_api: true,
@@ -890,7 +890,12 @@ Four things sit on top of that, and each has one owner so there is no second opi
   name, which is why `rip_worker()` takes `source` as an argument (the `source` option may be
   empty and `find_source()` decided at startup). `change_db` is what the source really moved
   (after clamping), and an auto start scales the pre-roll by `10 ** (change_db / 20)` so the
-  side does not jump in level four seconds in.
+  side does not jump in level four seconds in. The **Set the gain** button that issues it is
+  deliberately *not* in the rip panel (0.11.56): the volume belongs to the capture source, so it
+  matters to the listener, the radio stream and a cast as much as to a rip, and it sits beside
+  *Listening* in the live panel. It is disabled while a rip writes, when the rip worker is busy,
+  and when the gate says nothing is capturing (`status.active === false`), because the
+  measurement is taken from the shared tape and both facts decide whether it can be.
 - **Splitting prefers the metadata.** `commit()` appends `(recorder.seconds, track)` to
   `RipRecorder.tracks` for every track named while the side recorded, and `stop_rip()` cuts at
   those marks with `split_rip_tracks()`, naming and tagging each piece with a `-c copy` (FLAC and

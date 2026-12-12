@@ -95,8 +95,12 @@ Home Assistant's ingress:
 - **Shazam detection** — the track and sleeve, a level meter with the gate marked, the activity
   state, the measured room floor, how many lookups were refused, and what Shazam last answered.
   If nothing seems to be happening, check the `activity` row first.
-- **Rip** — state, elapsed time, peak level, the file being written, a Start/Stop button and
-  **Set the gain**, plus the finished recordings with play, download and delete.
+- **Rip** — state, elapsed time, peak level, the file being written and a Start/Stop button,
+  plus the finished recordings with play, download and delete.
+- **Set the gain** — next to *Start listening*, because the capture source's volume is shared
+  by the listener, the stream, a cast and a rip: five seconds of listening, then the source
+  volume is moved so the loudest sample lands at -6 dBFS. The `capture gain` row reports what
+  it measured and set.
 - **Rip settings** — folder, format, time limit, auto start, auto stop, auto gain, trim silence
   and split tracks. Saved with **Save settings**, applied immediately.
 - **Radio stream** — whether the encoder is running, how many listeners, the codec, and the URL

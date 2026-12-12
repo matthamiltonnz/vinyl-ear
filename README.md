@@ -239,7 +239,7 @@ the side's own loud level — into `<name>-01.flac`, `<name>-02.flac`, … with 
 whole-side file is kept, so nothing is lost if a side has no gaps worth cutting, and a side
 with more than 24 of them is left alone.
 
-**Set the gain** in the web interface (or payload `GAIN` on `.../rip/set`) does the same
+**Set the gain** in the web interface, beside *Listening* (or payload `GAIN` on `.../rip/set`) does the same
 calibration on demand: it listens for five seconds, reads the source volume with
 `pactl get-source-volume`, works out the percent that puts the peak at -6 dBFS
 (PulseAudio's volume curve is cubic, so dB = 60·log₁₀(percent/100)) and sets it. Handy before
@@ -334,9 +334,14 @@ installation.
 - **Listening** — the button that switches detection on and off when no `active_entity` is
   configured. With an entity configured it is disabled and names the entity instead, and the
   `activity` row above it always says which of the two is deciding.
+- **Set the gain** — the button beside *Listening*, because the capture source's volume is
+  shared by the listener, the radio stream, a cast and a rip alike: it listens for five seconds
+  and moves the source volume so the loudest sample lands at -6 dBFS. It is disabled while a
+  rip is writing (the rip has to be stopped first) or when nothing is capturing, and the row it
+  fills — `capture gain` — reports what the last calibration measured and set.
 - **Rip** — state, elapsed time, peak level and the file being written, whether auto start and auto stop
-  are on (and holding after a hand stop), what the last gain calibration did, a Start/Stop
-  button and a **Set the gain** button that do exactly what the MQTT switch does, and the
+  are on (and holding after a hand stop), a Start/Stop
+  button that does exactly what the MQTT switch does, and the
   finished recordings in `rip_dir` with their sizes. Each can be played, downloaded or
   deleted. Files are addressed by name and only inside `rip_dir`, so nothing else on the disk
   is reachable; the file being written is refused until it is closed.

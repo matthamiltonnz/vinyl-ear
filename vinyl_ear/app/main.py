@@ -64,7 +64,7 @@ SETTING_FIELDS = (
     # Node-RED automation names the stream in its own action data and never needs it.
     "cast_mode",
 )
-VERSION = "0.11.55"
+VERSION = "0.11.56"
 FULL_SCALE = 32768.0
 CHUNK_SECONDS = 0.25
 GAP_SECONDS = 2.0
@@ -2619,6 +2619,7 @@ INDEX_HTML = (
     <div class="spark" id="spark"></div>
     <div class="row"><span>activity</span><span id="activity">—</span></div>
     <div class="row"><span>level</span><span id="level">—</span></div>
+    <div class="row"><span>capture gain</span><span id="gain">—</span></div>
     <div class="row"><span>gate / measured floor</span><span id="gates">—</span></div>
     <div class="row"><span>audio above gate</span><span id="playing">—</span></div>
     <div class="row"><span>refused lookups</span><span id="failures">—</span></div>
@@ -2626,6 +2627,7 @@ INDEX_HTML = (
     <div class="row"><span>last answer</span><span id="answer">—</span></div>
     <p class="buttons">
       <button id="listenButton" class="quiet">Start listening</button>
+      <button id="gainButton" class="quiet">Set the gain</button>
       <span class="muted" id="listenHint">a press listens until the room has been quiet for a while</span>
     </p>
   </section>
@@ -2635,11 +2637,9 @@ INDEX_HTML = (
     <div class="row"><span>elapsed</span><span id="ripElapsed">—</span></div>
     <div class="row"><span>peak</span><span id="ripPeak">—</span></div>
     <div class="row"><span>file</span><span id="ripFile">—</span></div>
-    <div class="row"><span>gain</span><span id="gain">—</span></div>
     <div class="row"><span>auto-rip</span><span id="auto">off</span></div>
     <p class="buttons">
       <button id="ripButton">Start a rip</button>
-      <button id="gainButton" class="quiet">Set the gain</button>
     </p>
     <table>
       <thead><tr><th>recording</th><th>size</th><th></th></tr></thead>
@@ -2813,7 +2813,16 @@ function renderRip(status) {
   button.textContent = recording ? "Stop the rip" : "Start a rip";
   button.className = recording ? "stop" : "";
   button.disabled = ripBusy;
-  $("gainButton").disabled = ripBusy || recording;
+  // The gain belongs to the capture *source*, so it is as useful to the listener, the stream
+  // and the cast as it is to a rip - which is why the button is here and not in the rip
+  // settings. It is measured from the shared tape, so the capture has to be running and no
+  // rip may be writing to it.
+  $("gainButton").disabled = ripBusy || recording || status.active === false;
+  $("gainButton").title = recording
+    ? "Stop the rip first: the gain is measured from the capture"
+    : status.active === false
+      ? "Start listening first"
+      : "Listen for five seconds, then set the source volume";
 
   const rows = (status.rips || []).map((file) => {
     const row = document.createElement("tr");
