@@ -20,49 +20,51 @@ title: Turntable
 path: turntable
 type: panel
 cards:
-  - type: markdown
-    content: |-
-      {%- set s = 'sensor.vinyl_ear_turntable_now_playing' -%}
-      {%- set artist = state_attr(s, 'artist') -%}
-      {%- set title = state_attr(s, 'title') -%}
-      {%- set album = state_attr(s, 'album') -%}
-      {%- set year = state_attr(s, 'year') -%}
-      {%- set parts = [] -%}
-      {%- if artist %}{% set parts = parts + [artist] %}{% endif -%}
-      {%- if title %}{% set parts = parts + [title] %}{% endif -%}
-      {%- if parts -%}
-      <div style="font-size:3.2rem;font-weight:600;line-height:1.2">{{ parts | join(' — ') }}</div>
-      {%- if album -%}
-      <div style="font-size:1.9rem;opacity:0.65;margin-top:0.7rem">{{ album }}{% if year %} · {{ year }}{% endif %}</div>
-      {%- endif -%}
-      {%- endif -%}
-    card_mod:
-      style: |
-        ha-card {
-          background: none !important;
-          border: none !important;
-          box-shadow: none !important;
-          height: auto !important;
-          display: flex !important;
-          align-items: center;
-          justify-content: center;
-          text-align: center;
-        }
-  # go2rtc's own player, held at the box's height and pulled out sideways by /embed, so a
-  # 16:9 picture fills whatever height is left instead of letterboxing. The card takes the
-  # rest of the viewport (100vh minus this text block) because a panel view is exactly one
-  # viewport tall and a cast cannot scroll.
-  - type: iframe
-    url: http://<home-assistant>:8100/embed?rtc=1
-    card_mod:
-      style: |
-        ha-card {
-          padding: 0 !important;
-          overflow: hidden;
-          height: calc(100vh - 160px) !important;
-        }
-        iframe {
-          width: 100% !important;
-          height: 100% !important;
-          border: 0;
-        }
+  - type: vertical-stack
+    cards:
+      - type: markdown
+        content: |-
+          {%- set s = 'sensor.vinyl_ear_turntable_now_playing' -%}
+          {%- set artist = state_attr(s, 'artist') -%}
+          {%- set title = state_attr(s, 'title') -%}
+          {%- set album = state_attr(s, 'album') -%}
+          {%- set year = state_attr(s, 'year') -%}
+          {%- set parts = [] -%}
+          {%- if artist %}{% set parts = parts + [artist] %}{% endif -%}
+          {%- if title %}{% set parts = parts + [title] %}{% endif -%}
+          {%- if parts -%}
+          <div style="font-size:3.2rem;font-weight:600;line-height:1.2">{{ parts | join(' — ') }}</div>
+          {%- if album -%}
+          <div style="font-size:1.9rem;opacity:0.65;margin-top:0.7rem">{{ album }}{% if year %} · {{ year }}{% endif %}</div>
+          {%- endif -%}
+          {%- endif -%}
+        card_mod:
+          style: |
+            ha-card {
+              background: none !important;
+              border: none !important;
+              box-shadow: none !important;
+              height: auto !important;
+              display: flex !important;
+              align-items: center;
+              justify-content: center;
+              text-align: center;
+            }
+      # go2rtc's own player, held at the box's height and pulled out sideways by /embed, so a
+      # 16:9 picture fills whatever height is left instead of letterboxing. The card takes the
+      # rest of the viewport (100vh minus this text block) because a panel view is exactly one
+      # viewport tall and a cast cannot scroll.
+      - type: iframe
+        url: http://<home-assistant>:8100/embed?rtc=1
+        card_mod:
+          style: |
+            ha-card {
+              padding: 0 !important;
+              overflow: hidden;
+              height: calc(100vh - 160px) !important;
+            }
+            iframe {
+              width: 100% !important;
+              height: 100% !important;
+              border: 0;
+            }

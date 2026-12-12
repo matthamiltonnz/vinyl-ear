@@ -784,12 +784,18 @@ patch the storage file from those, do not hand-edit the JSON.
     There is also a **`Turntable` panel view** (`type: panel`, one markdown card, mirrored in
     `lovelace/turntable-panel-view.yaml`). Casting a *view* (`cast.show_lovelace_view`, view_path
     `turntable`) puts what is playing on the television with no media UI at all - no progress
-    bar, no timer, no title pill. It is **text only**: artist - title on one line, album · year
-    under it, centred, and nothing when nothing is known. The artwork card is deliberately not
-    part of it (a sleeve that does not load is worse than none) and neither is the composite
-    video: on this television the picture buffers and lags enough to be unwatchable, and a
-    text block that renders correctly beats a video that does not. The Lounge Remote view keeps
-    the live camera tile for phones and browsers.
+    bar, no timer, no title pill. It is a **vertical-stack of two cards**: the text block first
+    — artist - title on one line, album · year under it, centred, and nothing when nothing is
+    known — and under it an `iframe` on `/embed?rtc=1`, go2rtc's own player, held at
+    `calc(100vh - 160px)` so a 16:9 picture fills the rest of the viewport. A `panel` view takes
+    **exactly one card**: two cards under `cards:` is not a stack, it is the frontend's "This
+    view contains more than one card, but a panel view can only show 1 card" banner, which is
+    how the first version of this arrived. The artwork card is deliberately not part of it (a
+    sleeve that does not load is worse than none), and the composite video is not either:
+    a `/cast.mp4` on this television drops out after a few minutes and lags by the receiver's
+    own buffer, which is why the RTC player is used instead — WebRTC is about a second behind
+    and the add-on encodes nothing for it. The Lounge Remote view keeps the live camera tile
+    for phones and browsers.
     `/embed` takes two query flags, and the panel tile uses the first.
     `?rtc=1` frames **go2rtc's own player** (`stream.html?src=<device>`) with the frame held at
     the box's height and pulled out sideways, so a 16:9 picture fills a square tile instead of
