@@ -1,9 +1,18 @@
-# The `Turntable` panel view: one text block, nothing else.
+# The `Turntable` panel view: what is playing, and the live picture under it.
 #
 # Cast *this view* (`cast.show_lovelace_view`, view_path: turntable) when the television should
-# show what is playing. No artwork and no video: the sleeve card does not render reliably on a
-# Cast receiver, and a picture that buffers is worse than no picture, while markdown does render
-# there. Artist and title on one line, album and year under it, and nothing at all when nothing
+# show what is playing. The text block has to stay: it is the part that renders on every
+# receiver, and it is what tells you the record's name when the picture is slow or gone.
+# The tile under it is go2rtc's own player (`/embed?rtc=1`): WebRTC, so it is behind the
+# record by a second rather than by the several seconds a fragmented-MP4 cast spends in the
+# receiver's buffer, and the add-on encodes nothing for it. What it is *not* is guaranteed:
+# if the tile comes up as a blank box on the television, change `rtc=1` to `plain=1&q=720`
+# (the add-on's own camera-only stream, which is what the Lounge Remote tile uses) - but
+# note that go2rtc's player is a consumer of the same stream the composite reads, so a
+# /cast.mp4 made while this view is on the television can lose its feed when go2rtc starts
+# a producer for it (gotcha 31).
+#
+# Artist and title on one line, album and year under it, and nothing at all when nothing
 # is known - no "Nothing playing" placeholder.
 #
 # Replace the entity id below if you changed `device_name` from the default.
@@ -33,9 +42,27 @@ cards:
           background: none !important;
           border: none !important;
           box-shadow: none !important;
-          height: 100% !important;
+          height: auto !important;
           display: flex !important;
           align-items: center;
           justify-content: center;
           text-align: center;
+        }
+  # go2rtc's own player, held at the box's height and pulled out sideways by /embed, so a
+  # 16:9 picture fills whatever height is left instead of letterboxing. The card takes the
+  # rest of the viewport (100vh minus this text block) because a panel view is exactly one
+  # viewport tall and a cast cannot scroll.
+  - type: iframe
+    url: http://<home-assistant>:8100/embed?rtc=1
+    card_mod:
+      style: |
+        ha-card {
+          padding: 0 !important;
+          overflow: hidden;
+          height: calc(100vh - 160px) !important;
+        }
+        iframe {
+          width: 100% !important;
+          height: 100% !important;
+          border: 0;
         }
